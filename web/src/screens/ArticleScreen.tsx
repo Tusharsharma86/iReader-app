@@ -9,6 +9,7 @@ import { getCached, setCached, TTL } from '../utils/cache';
 import { trackArticleRead, trackAiUsage } from '../utils/usageTracker';
 import { FALLBACK_IMG } from '../utils/fallback';
 import { toggleFollowEntity, getFollowedEntities } from '../utils/entityFollowStore';
+import { extractEntities, cleanEntityList } from '../utils/entities';
 
 const API = 'https://ireader.onrender.com/api/news';
 const TABS = ['Long Form', 'Summary', '5 Ws', 'ELI5'] as const;
@@ -83,44 +84,6 @@ function renderHeadlineHighlights(text: string, entities: string[], color: strin
     : <React.Fragment key={i}>{p}</React.Fragment>);
 }
 
-const SKIP_NAME_WORDS = new Set([
-  'January','February','March','April','May','June','July','August','September','October','November','December',
-  'The','This','That','These','Those','Their','Its','His','Her','Our','Your',
-  'Said','Also','After','Before','During','While','When','Where','Who','What','How','Why',
-  'Spokesperson','Official','Representative','Director','Secretary','General','Deputy','Chairman',
-  'New','Old','Former','Senior','Junior','Acting','Current','Late',
-  'North','South','East','West','Central',
-]);
-const SKIP_ORG_CODES = new Set([
-  'US','UK','EU','UAE','KSA','AU','NZ','IS','DE','FR','JP','CA','MX','BR','AR','ZA','EG',
-  'SA','IR','IQ','SY','TR','PK','AF','BD','LK','MM','TH','VN','PH','ID','MY',
-]);
-
-function extractEntities(text: string) {
-  const people: string[] = [];
-  const companies: string[] = [];
-  const words = text.split(/\s+/);
-  words.forEach((word, i) => {
-    const clean = word.replace(/[^a-zA-Z]/g, '');
-    if (!clean || clean.length < 2) return;
-    // Orgs/companies: all-caps 3-10 chars, not a country code
-    if (/^[A-Z]{3,10}$/.test(clean) && !SKIP_ORG_CODES.has(clean) && !companies.includes(clean)) {
-      companies.push(clean);
-    }
-    // People: two consecutive TitleCase words (≥3 chars each), not skip/filler words
-    if (i > 0) {
-      const prevClean = words[i - 1]?.replace(/[^a-zA-Z]/g, '') ?? '';
-      if (
-        /^[A-Z][a-z]{2,}$/.test(clean) && /^[A-Z][a-z]{2,}$/.test(prevClean) &&
-        !SKIP_NAME_WORDS.has(clean) && !SKIP_NAME_WORDS.has(prevClean)
-      ) {
-        const person = prevClean + ' ' + clean;
-        if (!people.includes(person)) people.push(person);
-      }
-    }
-  });
-  return { people: people.slice(0, 5), companies: companies.slice(0, 5) };
-}
 
 function faviconFromUrl(url: string): string {
   try {
@@ -318,8 +281,8 @@ export default function ArticleScreen({ params }: { params: ArticleParams }) {
     const hit = getCached(cacheKey, TTL.AI_SUMMARY) as { keyPeople?: string[]; keyCompanies?: string[] } | null;
     if (!hit) return;
     if (!hasBeenRead) setHasBeenRead(true);
-    const people = (hit.keyPeople ?? []).filter(Boolean);
-    const companies = (hit.keyCompanies ?? []).filter(Boolean);
+    const people = cleanEntityList(hit.keyPeople, 'people');
+    const companies = cleanEntityList(hit.keyCompanies, 'orgs');
     if (people.length > 0 || companies.length > 0) setEntities({ people, companies });
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -426,8 +389,8 @@ export default function ArticleScreen({ params }: { params: ArticleParams }) {
   // (much higher quality than client-side regex extraction).
   useEffect(() => {
     if (!aiResult) return;
-    const people = aiResult.keyPeople?.filter(Boolean) ?? [];
-    const companies = aiResult.keyCompanies?.filter(Boolean) ?? [];
+    const people = cleanEntityList(aiResult.keyPeople, 'people');
+    const companies = cleanEntityList(aiResult.keyCompanies, 'orgs');
     if (people.length > 0 || companies.length > 0) setEntities({ people, companies });
   }, [aiResult]);
 
