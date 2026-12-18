@@ -923,7 +923,7 @@ const s = StyleSheet.create({
     backgroundColor: 'rgba(0,0,0,0.5)',
   },
   vCardBadge: { position: 'absolute', top: 10, left: 10, borderRadius: 6, paddingHorizontal: 7, paddingVertical: 3 },
-  vCardBadgeText: { fontSize: 8.5, fontWeight: '800', color: '#fff', letterSpacing: 0.8 },
+  vCardBadgeText: { fontSize: 9.5, fontWeight: '800', color: '#fff', letterSpacing: 0.8 },
   vCardSrcBadge: { position: 'absolute', top: 10, right: 10, backgroundColor: 'rgba(0,0,0,0.55)', borderRadius: 20, paddingHorizontal: 8, paddingVertical: 3 },
   vCardSrcBadgeText: { fontSize: 9, fontWeight: '700', color: '#fff' },
   vCardBottom: { position: 'absolute', bottom: 0, left: 0, right: 0, padding: 14 },
@@ -950,7 +950,7 @@ const s = StyleSheet.create({
   sourceFavicon: { width: 24, height: 24, borderRadius: 6, marginBottom: 6 },
   sourceFaviconPlaceholder: { width: 24, height: 24, borderRadius: 6, backgroundColor: '#222', marginBottom: 6 },
   sourceName: { fontSize: 9.5, fontWeight: '700', color: '#999', textAlign: 'center', lineHeight: 13 },
-  sourceCount: { fontSize: 8.5, color: '#444', fontWeight: '600', marginTop: 2 },
+  sourceCount: { fontSize: 9.5, color: '#666', fontWeight: '600', marginTop: 2 },
 
   // Search card
   searchCard: {

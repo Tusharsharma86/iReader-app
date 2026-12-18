@@ -13,7 +13,7 @@ export default function SavedScreen() {
       onScroll={(e) => reportScroll((e.target as HTMLDivElement).scrollTop)}
       style={{ height: '100%', overflowY: 'auto', background: '#000', WebkitOverflowScrolling: 'touch' }}
     >
-      <div style={{ color: '#fff', fontSize: 28, fontWeight: 800, padding: '16px 20px 20px' }}>Saved</div>
+      <div style={{ color: '#fff', fontSize: 28, fontWeight: 800, padding: '16px 20px 20px', paddingTop: 'calc(16px + env(safe-area-inset-top, 0px))' }}>Saved</div>
 
       {savedStories.length === 0 ? (
         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', minHeight: '60vh', gap: 12, padding: '0 40px' }}>

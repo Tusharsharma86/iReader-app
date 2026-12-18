@@ -208,7 +208,7 @@ export function StoryCard({ story, compact, cardWidth: cwProp, allStories, suppr
       <div style={{ position: 'absolute', top: 12, right: 12, display: 'flex' }}>
         {story.sources.slice(0, 3).map((src, i) => (
           <div key={i} style={{ width: 28, height: 28, borderRadius: 14, border: '2px solid #000', overflow: 'hidden', background: dominant, marginLeft: i > 0 ? -8 : 0 }}>
-            <img src={faviconUrl(src.name)} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+            <img src={faviconUrl(src.name)} alt="" onError={e => { (e.currentTarget as HTMLImageElement).style.visibility = 'hidden'; }} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
           </div>
         ))}
       </div>
@@ -220,12 +220,12 @@ export function StoryCard({ story, compact, cardWidth: cwProp, allStories, suppr
           <div style={{ width: 18, height: 18, borderRadius: 9, background: 'rgba(255,255,255,0.3)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 9, fontWeight: 800, color: '#fff', flexShrink: 0 }}>
             {source.charAt(0).toUpperCase()}
           </div>
-          <span style={{ color: 'rgba(255,255,255,0.75)', fontSize: 7, fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0 }}>{source.toUpperCase()}</span>
+          <span style={{ color: 'rgba(255,255,255,0.75)', fontSize: 10, fontWeight: 600, letterSpacing: 0.3, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0 }}>{source.toUpperCase()}</span>
           {showBiasDots && story.sourceBias && story.sourceBias !== 'unknown' && (
             <div style={{ width: 6, height: 6, borderRadius: 3, background: BIAS_CONFIG[story.sourceBias as BiasRating]?.color, flexShrink: 0 }} />
           )}
-          <span style={{ color: 'rgba(255,255,255,0.4)', fontSize: 7, flexShrink: 0 }}>·</span>
-          <span style={{ color: 'rgba(255,255,255,0.75)', fontSize: 7, fontWeight: 600, whiteSpace: 'nowrap', flexShrink: 0 }}>{timeFormat === 'absolute' ? timeAbs(story.publishedAt) : timeAgo(story.publishedAt)}</span>
+          <span style={{ color: 'rgba(255,255,255,0.4)', fontSize: 10, flexShrink: 0 }}>·</span>
+          <span style={{ color: 'rgba(255,255,255,0.75)', fontSize: 10, fontWeight: 600, whiteSpace: 'nowrap', flexShrink: 0 }}>{timeFormat === 'absolute' ? timeAbs(story.publishedAt) : timeAgo(story.publishedAt)}</span>
           {isBreakingBadge && !suppressBreaking && (() => {
             const tier = breakingTier(story.publishedAt, true);
             const dot = <span style={{ color: 'rgba(255,255,255,0.4)', fontSize: 11 }}>·</span>;
@@ -237,7 +237,8 @@ export function StoryCard({ story, compact, cardWidth: cwProp, allStories, suppr
           {isOngoing && <span style={{ fontSize: 12 }}>📍</span>}
           <div style={{ flex: 1 }} />
           <button onClick={e => { e.stopPropagation(); try { navigator.vibrate?.(10); } catch {} toggleSave(story); }}
-            style={{ background: 'none', border: 'none', cursor: 'pointer', padding: 4, color: saved ? '#4A90D9' : 'rgba(255,255,255,0.7)', fontSize: 18, lineHeight: 1, WebkitTapHighlightColor: 'transparent' }}>
+            aria-label={saved ? 'Remove from saved' : 'Save story'}
+            style={{ background: 'none', border: 'none', cursor: 'pointer', padding: 10, margin: -6, minWidth: 40, minHeight: 40, color: saved ? '#4A90D9' : 'rgba(255,255,255,0.7)', fontSize: 18, lineHeight: 1, WebkitTapHighlightColor: 'transparent' }}>
             <svg key={saved ? 'on' : 'off'} width="19" height="19" viewBox="0 0 24 24" fill={saved ? '#4A90D9' : 'none'} stroke={saved ? '#4A90D9' : 'rgba(255,255,255,0.7)'} strokeWidth="2"
               style={{ display: 'block', animation: saved ? 'bookPop 0.35s cubic-bezier(0.34, 1.56, 0.64, 1)' : 'none' }}>
               <path d="M19 21l-7-5-7 5V5a2 2 0 012-2h10a2 2 0 012 2z" />
@@ -260,9 +261,13 @@ export function StoryCard({ story, compact, cardWidth: cwProp, allStories, suppr
         {!compact && showClusterSummary && (() => {
           const raw = story.aiSummary || story.summary;
           if (!raw) return null;
+          // Many feeds send the headline again as the description; showing it
+          // twice wastes the card's lines.
+          const norm = (t: string) => t.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+          if (norm(raw) === norm(story.headline ?? '')) return null;
           const words = raw.split(/\s+/);
           const text = words.length > 25 ? words.slice(0, 25).join(' ') + '…' : raw;
-          return <div style={{ color: 'rgba(255,255,255,0.65)', fontSize: 10.5, lineHeight: 1.5 }}>{text}</div>;
+          return <div style={{ color: 'rgba(255,255,255,0.7)', fontSize: 12, lineHeight: 1.45 }}>{text}</div>;
         })()}
       </div>
     </div>

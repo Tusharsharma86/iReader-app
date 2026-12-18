@@ -658,7 +658,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#0E0E0E', borderWidth: 1, borderRadius: 13,
     paddingHorizontal: 9, paddingVertical: 6,
   },
-  ddLabel: { color: '#5A5A5E', fontSize: 8, fontWeight: '800', letterSpacing: 0.6 },
+  ddLabel: { color: '#7A7A80', fontSize: 9.5, fontWeight: '800', letterSpacing: 0.6 },
   ddValue: { fontSize: 12, fontWeight: '700', marginTop: 1 },
   ddBackdrop: {
     flex: 1, backgroundColor: 'rgba(0,0,0,0.6)', alignItems: 'center', justifyContent: 'center',

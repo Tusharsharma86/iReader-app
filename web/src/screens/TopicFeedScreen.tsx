@@ -53,7 +53,7 @@ export default function TopicFeedScreen({ tag }: { tag: string }) {
   return (
     <div style={{ height: '100%', overflowY: 'auto', background: '#000', WebkitOverflowScrolling: 'touch' }}>
       {/* Header */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '14px 16px', position: 'sticky', top: 0, background: '#000', zIndex: 10 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '14px 16px', paddingTop: 'calc(14px + env(safe-area-inset-top, 0px))', position: 'sticky', top: 0, background: '#000', zIndex: 10 }}>
         <button
           onClick={goBack}
           style={{ background: 'rgba(255,255,255,0.1)', border: 'none', borderRadius: 20, padding: 6, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}

@@ -336,6 +336,10 @@ function StoryCardInner({ story, compact, cardWidth: cardWidthProp, imageHeight:
         {!compact && showClusterSummary && (() => {
           const raw = story.aiSummary || story.summary;
           if (!raw) return null;
+          // Many feeds send the headline again as the description; showing it
+          // twice wastes the card's lines.
+          const norm = (t: string) => t.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+          if (norm(raw) === norm(story.headline ?? '')) return null;
           const words = raw.split(/\s+/);
           const text = words.length > 25 ? words.slice(0, 25).join(' ') + '…' : raw;
           return <Text style={styles.summary}>{text}</Text>;
@@ -415,8 +419,8 @@ const styles = StyleSheet.create({
     marginBottom: 8,
   },
   metaLabel: {
-    color: 'rgba(255,255,255,0.45)',
-    fontSize: 9.5,
+    color: 'rgba(255,255,255,0.62)',
+    fontSize: 10.5,
     fontWeight: '600',
     letterSpacing: 0.4,
   },
@@ -437,7 +441,7 @@ const styles = StyleSheet.create({
     marginBottom: 6,
   },
   summary: {
-    color: 'rgba(255,255,255,0.5)',
+    color: 'rgba(255,255,255,0.66)',
     fontSize: 12,
     lineHeight: 17,
   },
