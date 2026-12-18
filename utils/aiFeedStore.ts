@@ -11,7 +11,7 @@ import { entityBoostScore } from './entityFollowStore';
 import { rankStories } from './personalization';
 
 const FEED_API = 'https://ireader.onrender.com/api/news/feed';
-const CACHE_PREFIX = '@aifeed_v6_'; // v6: card imageUrl
+const CACHE_PREFIX = '@aifeed_v7_'; // v7: images fallback list, same-story time
 const MAX_CARDS = 60;
 const MAX_STORIES_PER_CARD = 8;
 
@@ -35,7 +35,8 @@ export interface AiCard {
   allStories: Story[];
   sources: { name: string; url: string }[];
   points: string[] | null;              // AI points, null until the server has them
-  imageUrl: string;                     // lead's picture, else an on-topic report's
+  imageUrl: string;                     // first of images
+  images: string[];                     // pictures to try in order (lead, same-story reports)
   summary: string;
   newestAt: string;
   category: string;
@@ -126,6 +127,7 @@ function singleCard(s: ApiStory, category: string): AiCard | null {
     sources,
     points: cleanPoints(s.aiPoints),
     imageUrl: s.imageUrl || '',
+    images: s.imageUrl ? [s.imageUrl] : [],
     summary: decode(s.aiSummary || s.summary || ''),
     newestAt: s.publishedAt,
     category,
@@ -148,11 +150,19 @@ export function parseAiFeed(raw: unknown, category: string): AiCard[] {
       const title = `${it.topicTitle ?? ''} ${it.topicSummary ?? ''}`;
       const primary = pickPrimary(articles, title);
       const stories = articles.slice(0, MAX_STORIES_PER_CARD);
-      // Lead has no picture: borrow one from an on-topic report only.
-      const imageUrl = primary.imageUrl
-        || articles.filter(a => a.imageUrl && titleMatch(a.headline ?? '', title) > 0)
-          .sort((a, b) => titleMatch(b.headline ?? '', title) - titleMatch(a.headline ?? '', title))[0]?.imageUrl
-        || '';
+      // Reports about this story: the lead, plus any member matching the
+      // cluster title or the lead's own headline (drops off-topic members).
+      const lead = primary.headline ?? '';
+      const fit = (a: Story) => a === primary ? 99
+        : titleMatch(a.headline ?? '', title) + titleMatch(a.headline ?? '', lead);
+      // One shared word (e.g. "bill") is not enough: needs a fifth of the
+      // title's words or nearly a third of the lead headline's.
+      const onStory = articles.filter(a => a === primary
+        || titleMatch(a.headline ?? '', title) >= 0.2 || titleMatch(a.headline ?? '', lead) >= 0.3);
+      // Pictures to try, best first: lead's, then same-story reports'.
+      const images = [...new Set(onStory.filter(a => a.imageUrl)
+        .sort((a, b) => fit(b) - fit(a)).map(a => a.imageUrl as string))].slice(0, 4);
+      const imageUrl = images[0] ?? '';
       // Lead's outlet first, so the card names the outlet whose headline it shows.
       const leadName = (primary.sources?.[0]?.name ?? '').toLowerCase();
       const allSources = dedupeSources(articles.flatMap(a => a.sources ?? []));
@@ -168,8 +178,9 @@ export function parseAiFeed(raw: unknown, category: string): AiCard[] {
         sources,
         points: cleanPoints(it.aiPoints),
         imageUrl,
+        images,
         summary: decode(it.topicSummary || primary.aiSummary || primary.summary || ''),
-        newestAt: newestOf(articles),
+        newestAt: newestOf(onStory),   // same-story reports only
         category,
       });
     } else {

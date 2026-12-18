@@ -621,7 +621,10 @@ const BigCard = React.memo(function BigCard({ card, width, accent, onOpen }: {
 }) {
   const story = card.primary;
   const imgH = Math.round(Math.min(width * 0.6, 340));
-  const [imgFailed, setImgFailed] = useState(false);
+  // Try each same-story picture in turn before the no-image fallback.
+  const imgs = card.images?.length ? card.images : (card.imageUrl ? [card.imageUrl] : []);
+  const [imgIdx, setImgIdx] = useState(0);
+  const imgUri = imgs[imgIdx];
   const dominant = useMemo(() => getArticleColor(story.id || story.headline), [story.id, story.headline]);
   const lead = story.sources?.[0]?.name ?? card.sources[0]?.name ?? '';
   const more = Math.max(0, card.sources.length - 1);
@@ -631,15 +634,15 @@ const BigCard = React.memo(function BigCard({ card, width, accent, onOpen }: {
   return (
     <Pressable onPress={onOpen} style={({ pressed }) => [bigStyles.card, { width, opacity: pressed ? 0.92 : 1 }]}>
       <View style={{ width: '100%', height: imgH, backgroundColor: '#0b0b12' }}>
-        {card.imageUrl && !imgFailed ? (
+        {imgUri ? (
           <Image
-            source={{ uri: card.imageUrl }}
+            source={{ uri: imgUri }}
             style={StyleSheet.absoluteFill}
             contentFit="cover"
             transition={200}
             cachePolicy="memory-disk"
-            recyclingKey={card.key}
-            onError={() => setImgFailed(true)}
+            recyclingKey={`${card.key}:${imgIdx}`}
+            onError={() => setImgIdx(i => i + 1)}
           />
         ) : (
           <NoImageFallback dominant={dominant} accent={lighten(dominant, 0.55)} />
