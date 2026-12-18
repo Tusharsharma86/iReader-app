@@ -114,10 +114,10 @@ function timeAbs(iso: string): string {
   catch { return ''; }
 }
 
-export function HeadlineWithEntities({ text, accentColor }: { text: string; accentColor: string }) {
+export function HeadlineWithEntities({ text, accentColor, large }: { text: string; accentColor: string; large?: boolean }) {
   const words = text.split(' ');
   return (
-    <Text style={styles.headline} numberOfLines={2}>
+    <Text style={large ? [styles.headline, styles.headlineLarge] : styles.headline} numberOfLines={2}>
       {words.map((word, i) => {
         const isEntity = i > 0 && /^[A-Z]/.test(word) && word.length > 1;
         return (
@@ -439,6 +439,12 @@ const styles = StyleSheet.create({
     lineHeight: 27,
     letterSpacing: -0.2,
     marginBottom: 6,
+  },
+  // Cluster section title: a step above the card headline (20/27).
+  headlineLarge: {
+    fontSize: 23,
+    lineHeight: 30,
+    letterSpacing: -0.3,
   },
   summary: {
     color: 'rgba(255,255,255,0.66)',
