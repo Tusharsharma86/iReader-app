@@ -392,6 +392,34 @@ function capToWords(text: string, max: number): string {
   return words.length <= max ? text.trim() : words.slice(0, max).join(' ');
 }
 
+// Newest member's time. A cluster is as fresh as its latest report — the
+// rep is picked by headline match and can be days older than the cluster.
+function newestPublishedAt(stories: Story[], fallback: string): string {
+  let best = Date.parse(fallback) || 0;
+  let bestIso = fallback;
+  for (const s of stories) {
+    const t = Date.parse(s.publishedAt ?? '');
+    if (Number.isFinite(t) && t > best) { best = t; bestIso = s.publishedAt; }
+  }
+  return bestIso;
+}
+
+// Distinct publishers across a cluster's articles. Each server article
+// carries exactly one source, so stories[0].sources is always length 1.
+function clusterPublishers(stories: Story[]): Story['sources'] {
+  const seen = new Set<string>();
+  const out: Story['sources'] = [];
+  for (const s of stories) {
+    for (const src of s.sources ?? []) {
+      const key = (src.name ?? src.url ?? '').toLowerCase();
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      out.push(src);
+    }
+  }
+  return out;
+}
+
 function feedToClusterGroups(feed: ApiFeedItem[]): Cluster[] {
   return feed.flatMap((item): Cluster[] => {
     if (item.type === 'cluster') {
@@ -409,7 +437,7 @@ function feedToClusterGroups(feed: ApiFeedItem[]): Cluster[] {
         topicLabel: label,
         summary: item.topicSummary ? capToWords(item.topicSummary, 25) : (rep.summary ?? ''),
         imageUrl: rep.imageUrl ?? '',
-        publishedAt: rep.publishedAt,
+        publishedAt: newestPublishedAt(item.articles, rep.publishedAt),
         stories: item.articles,
         isBreaking: !item.collection && (item._category === 'breaking' || item.articles.some(s => s.isBreaking)),
         collection: item.collection,
@@ -705,9 +733,30 @@ export default function FeedScreen() {
     const forceParam = force ? '&force=1' : '';
     const res = await fetch(`${API_BASE}?topic=${topic}${forceParam}`);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json() as { feed?: unknown[] };
+    const data = await res.json() as { feed?: unknown[]; stale?: boolean };
+    // Server answers a cold tab with its last copy (stale: true) and rebuilds
+    // in the background (12-50 s on Render). Without a follow-up the reader
+    // sat on hours-old news until a manual pull-to-refresh.
+    if (data.stale) scheduleStaleRetry(topic);
     return normalizeFeedItems(data.feed ?? []).map(item => ({ ...item, _category: topic }));
   }
+
+  const staleRetryRef = useRef<{ topic: CategoryTopic | null; tries: number; timer: ReturnType<typeof setTimeout> | null }>({ topic: null, tries: 0, timer: null });
+  const backgroundRefreshRef = useRef<(topic: CategoryTopic) => void>(() => {});
+  function scheduleStaleRetry(topic: CategoryTopic) {
+    const st = staleRetryRef.current;
+    if (st.topic !== topic) { st.topic = topic; st.tries = 0; }
+    if (st.timer || st.tries >= 2) return;
+    st.tries += 1;
+    st.timer = setTimeout(() => {
+      st.timer = null;
+      if (activeTopicRef.current !== topic) return;
+      backgroundRefreshRef.current(topic);
+    }, 35_000);
+  }
+  useEffect(() => () => {
+    if (staleRetryRef.current.timer) clearTimeout(staleRetryRef.current.timer);
+  }, []);
 
   function feedItemId(item: ApiFeedItem): string {
     return item.type === 'cluster' ? (item.articles[0]?.id ?? '') : item.id;
@@ -716,6 +765,9 @@ export default function FeedScreen() {
   async function backgroundRefresh(topic: CategoryTopic, current: ApiFeedItem[]) {
     try {
       const fresh = await fetchFeed(topic);
+      // Reader switched tabs while this was in flight: don't hand the new
+      // tab a "N new stories" pill whose tap swaps in the OLD tab's feed.
+      if (activeTopicRef.current !== topic) return;
       lastFetchRef.current = Date.now();
       await saveFeedCache(topic, fresh);
       const currentIds = new Set(current.map(feedItemId));
@@ -772,6 +824,10 @@ export default function FeedScreen() {
       // silent — user still sees last known good state
     }
   }
+
+  // Latest-render closure, so the stale-retry timer diffs against the feed
+  // the reader is actually looking at.
+  backgroundRefreshRef.current = (t: CategoryTopic) => { backgroundRefresh(t, allFeed); };
 
   useEffect(() => {
     let cancelled = false;
@@ -981,19 +1037,28 @@ export default function FeedScreen() {
   const rankedClusterGroups = useMemo((): Cluster[] => {
     if (clusterGroups.length === 0) return clusterGroups;
 
-    const proxies = clusterGroups.map((c, i) => ({
+    const proxies = clusterGroups.map((c, i) => {
+      // Importance = how many outlets cover the SAME event. Theme rails
+      // (collection) group different stories, so their size is not coverage.
+      const publishers = c.collection
+        ? (c.stories[0]?.sources ?? []).slice(0, 1)
+        : clusterPublishers(c.stories);
+      return {
       id: c.id,
       headline: c.headline,
       summary: c.summary,
-      sources: c.stories[0]?.sources ?? [],
+      sources: publishers,
       publishedAt: c.publishedAt,
       imageUrl: c.imageUrl,
-      isBreaking: c.isBreaking ?? false,
-      isTrending: c.stories.length >= 3,
+      // Every Breaking-tab item is breaking; a flat bonus there must not
+      // depend on whether the server shaped it as a rail or a card.
+      isBreaking: activeTopic === 'breaking' ? true : (c.isBreaking ?? false),
+      isTrending: !c.collection && publishers.length >= 3,
       _i: i,
       _category: c._category,
       _categoryBonus: favTopics.includes(c._category ?? '') ? 5 : 0,
-    }));
+      };
+    });
 
     if (activeTopic === 'myspace') {
       // Add interest score to each proxy

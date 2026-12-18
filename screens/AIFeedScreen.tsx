@@ -237,7 +237,13 @@ function rankFeedItems(items: FeedItem[]): FeedItem[] {
   return items
     .map(it => {
       const sourceCount = it.sources.length || 1;
-      const hoursOld = (Date.now() - new Date(it.primary.publishedAt ?? 0).getTime()) / 3_600_000;
+      // Age of the cluster = its newest report. primary is chosen by headline
+      // match and can be days older, which sank live stories.
+      const newestMs = it.allStories.reduce((m, s) => {
+        const t = Date.parse(s.publishedAt ?? '');
+        return Number.isFinite(t) && t > m ? t : m;
+      }, Date.parse(it.primary.publishedAt ?? '') || 0);
+      const hoursOld = Math.max(0, (Date.now() - newestMs) / 3_600_000);
       const importanceScore = sourceCount * 3;
       const breakingBonus = (it.primary as any).isBreaking ? 10 : 0;
       const clusterBonus = it.allStories.length >= 3 ? 4 : it.allStories.length >= 2 ? 2 : 0;
