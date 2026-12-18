@@ -1,5 +1,6 @@
 import type { Story } from '../types';
 import { entityBoostScore } from './entityFollowStore';
+import { importanceDecayScore, importanceDecay, storyBreadth } from './importance';
 
 const PROFILE_KEY = '@ireader_profile';
 
@@ -91,22 +92,19 @@ export function rankStories(stories: Story[]): Story[] {
       const personalScore = keywords.reduce((sum, kw) => sum + (userProfile.topicAffinity[kw] ?? 0), 0);
       const source = story.sources?.[0]?.name?.toLowerCase();
       const sourceScore = source ? (userProfile.sourceAffinity[source] ?? 0) : 0;
-      const sourceCount = story.sources?.length ?? 1;
-      const importanceScore = sourceCount * 2;
+      const names: string[] = (story.sources ?? []).map((s: any) => s?.name ?? '');
+      const articleCount: number = (story as any)._articleCount ?? names.length ?? 1;
+      const isRail = Boolean((story as any)._isRail);
       const categoryBonus: number = (story as any)._categoryBonus ?? 0;
       const interestBonus: number = (story as any)._interestBonus ?? 0;
 
-      const hoursOld = (Date.now() - new Date(story.publishedAt ?? 0).getTime()) / 3_600_000;
-      const velocityScore = Math.min(sourceCount / Math.max(hoursOld, 0.5), 10) * 2;
+      const hoursOld = Math.max(0, (Date.now() - new Date(story.publishedAt ?? 0).getTime()) / 3_600_000);
 
-      const freshnessMult = hoursOld <= 24
-        ? Math.exp(-hoursOld * Math.LN2 / 12)
-        : Math.exp(-24 * Math.LN2 / 12) * Math.exp(-(hoursOld - 24) * Math.LN2 / 6);
-
-      const freshBonus = Math.max(0, (6 - hoursOld) / 6) * 6;
+      // Same importance x decay as the other tabs; wide stories decay slower.
+      const freshnessMult = importanceDecay(storyBreadth(names.length, articleCount, isRail), hoursOld);
+      const importance = importanceDecayScore(names, articleCount, hoursOld, isRail) * 3;
 
       const affinityScore = (personalScore + sourceScore) * 0.5
-        + importanceScore * 0.2
         + categoryBonus
         + interestBonus;
 
@@ -121,8 +119,7 @@ export function rankStories(stories: Story[]): Story[] {
       const entityBoost = entityBoostScore(story.headline ?? '', (story as any).aiSummary ?? story.summary ?? '') * freshnessMult;
 
       const finalScore = affinityScore * freshnessMult
-        + velocityScore
-        + freshBonus
+        + importance
         + interestBonus * 0.4
         + exploration
         + entityBoost;
@@ -131,32 +128,21 @@ export function rankStories(stories: Story[]): Story[] {
     .sort((a: any, b: any) => b._score - a._score);
 }
 
-// Standard ranking — used for all topic tabs
+// Standard ranking — used for all topic tabs. Importance x decay (same as
+// the native app and server): wide, well-sourced stories hold their place for
+// days; one-outlet items fade within hours. Callers pass distinct publishers
+// as `sources`, the newest report's time, `_articleCount` and `_isRail`.
 export function rankStoriesStandard(stories: Story[]): Story[] {
   return stories
     .map(story => {
-      const sourceCount = story.sources?.length ?? 1;
-      const hoursOld = (Date.now() - new Date(story.publishedAt ?? 0).getTime()) / 3_600_000;
-
-      const importanceScore = sourceCount * 3;
-      const breakingBonus = story.isBreaking ? 10 : 0;
-      const trendingBonus = story.isTrending ? 4 : 0;
-      const velocityScore = Math.min(sourceCount / Math.max(hoursOld, 0.5), 10) * 2;
-
-      const freshnessMult = hoursOld <= 24
-        ? Math.exp(-hoursOld * Math.LN2 / 12)
-        : Math.exp(-24 * Math.LN2 / 12) * Math.exp(-(hoursOld - 24) * Math.LN2 / 6);
-
-      const freshBonus = Math.max(0, (6 - hoursOld) / 6) * 6;
-
-      const entityBoost = entityBoostScore(story.headline ?? '', (story as any).aiSummary ?? story.summary ?? '') * freshnessMult;
-
-      const standardScore = (importanceScore + breakingBonus + trendingBonus) * freshnessMult
-        + velocityScore
-        + freshBonus
-        + entityBoost;
-
-      return { ...story, _score: standardScore } as any;
+      const names: string[] = (story.sources ?? []).map((s: any) => s?.name ?? '');
+      const articleCount: number = (story as any)._articleCount ?? names.length ?? 1;
+      const isRail = Boolean((story as any)._isRail);
+      const hoursOld = Math.max(0, (Date.now() - new Date(story.publishedAt ?? 0).getTime()) / 3_600_000);
+      const base = importanceDecayScore(names, articleCount, hoursOld, isRail);
+      const decay = importanceDecay(storyBreadth(names.length, articleCount, isRail), hoursOld);
+      const entityBoost = entityBoostScore(story.headline ?? '', (story as any).aiSummary ?? story.summary ?? '') * decay * 0.25;
+      return { ...story, _score: base + entityBoost } as any;
     })
     .sort((a: any, b: any) => b._score - a._score);
 }

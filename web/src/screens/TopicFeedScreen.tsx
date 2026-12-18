@@ -19,9 +19,13 @@ export default function TopicFeedScreen({ tag }: { tag: string }) {
     async function fetchAll() {
       const results = await Promise.allSettled(
         TOPICS.map(t =>
-          fetch(`${API_BASE}?topic=${t}&limit=30`)
+          fetch(`${API_BASE}?topic=${t}`)
             .then(r => r.json())
-            .then((d: { stories: Story[] }) => d.stories ?? []),
+            // Server returns { feed: [cluster | article] }, never `stories` —
+            // reading d.stories made every hashtag page show "0 stories".
+            .then((d: { feed?: Array<Story & { type?: string; articles?: Story[] }> }) =>
+              (d.feed ?? []).flatMap(it =>
+                it.type === 'cluster' ? (it.articles ?? []) : [it as Story])),
         ),
       );
       if (cancelled) return;
@@ -31,7 +35,7 @@ export default function TopicFeedScreen({ tag }: { tag: string }) {
       }
       const seen = new Set<string>();
       const matched = all.filter(s => {
-        if (seen.has(s.id)) return false;
+        if (!s?.id || !s.headline || seen.has(s.id)) return false;
         const matches =
           s.headline.toLowerCase().includes(keyword) ||
           (s.summary?.toLowerCase().includes(keyword) ?? false);

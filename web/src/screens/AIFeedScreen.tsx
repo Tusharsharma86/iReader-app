@@ -6,6 +6,7 @@ import { useSource } from '../contexts/SourceContext';
 import { darken, lighten, getArticleColor } from '../utils/colors';
 import { FALLBACK_IMG } from '../utils/fallback';
 import { trackDeepDive } from '../utils/personalization';
+import { importanceDecayScore, importanceDecay, storyBreadth } from '../utils/importance';
 import { toggleFollow, isFollowing } from '../utils/followStore';
 import { toggleFollowEntity, getFollowedEntities, clearFollowedEntities, entityBoostScore } from '../utils/entityFollowStore';
 
@@ -300,21 +301,16 @@ function rankFeedItems(items: FeedItem[]): FeedItem[] {
   if (items.length === 0) return items;
   return items
     .map(it => {
-      const sourceCount = it.sources.length || 1;
-      const hoursOld = (Date.now() - new Date(it.primary.publishedAt ?? 0).getTime()) / 3_600_000;
-      const importanceScore = sourceCount * 3;
-      const breakingBonus = it.primary.isBreaking ? 10 : 0;
-      const clusterBonus = it.allStories.length >= 3 ? 4 : it.allStories.length >= 2 ? 2 : 0;
-      const velocityScore = Math.min(sourceCount / Math.max(hoursOld, 0.5), 10) * 2;
-      const freshnessMult = hoursOld <= 24
-        ? Math.exp(-hoursOld * Math.LN2 / 12)
-        : Math.exp(-24 * Math.LN2 / 12) * Math.exp(-(hoursOld - 24) * Math.LN2 / 6);
-      const freshBonus = Math.max(0, (6 - hoursOld) / 6) * 6;
-      // Entity boost decays with age — a flat boost let 9-day-old articles
-      // about followed entities outrank fresh news (zombie articles).
-      const entityBoost = entityBoostScore(it.primary.headline ?? '', it.primary.aiSummary ?? it.primary.summary ?? '') * freshnessMult;
-      const score = (importanceScore + breakingBonus + clusterBonus) * freshnessMult
-        + velocityScore + freshBonus + entityBoost;
+      // Age = newest report; primary is picked by headline match and can be older.
+      const newestMs = it.allStories.reduce((m, s) => {
+        const t = Date.parse(s.publishedAt ?? '');
+        return Number.isFinite(t) && t > m ? t : m;
+      }, Date.parse(it.primary.publishedAt ?? '') || 0);
+      const hoursOld = Math.max(0, (Date.now() - newestMs) / 3_600_000);
+      const names = it.sources.map(s => s.name ?? '');
+      const decay = importanceDecay(storyBreadth(names.length, it.allStories.length), hoursOld);
+      const entityBoost = entityBoostScore(it.primary.headline ?? '', it.primary.aiSummary ?? it.primary.summary ?? '') * decay * 0.25;
+      const score = importanceDecayScore(names, it.allStories.length, hoursOld) + entityBoost;
       return { item: it, score };
     })
     .sort((a, b) => b.score - a.score)

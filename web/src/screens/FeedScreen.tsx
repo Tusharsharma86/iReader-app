@@ -557,10 +557,31 @@ export default function FeedScreen({ isVisible = true }: { isVisible?: boolean }
     const forceParam = force ? '&force=1' : '';
     const res = await fetch(`${API_BASE}?topic=${topic}${forceParam}`);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json() as { feed?: unknown[]; stories?: unknown[] };
+    const data = await res.json() as { feed?: unknown[]; stories?: unknown[]; stale?: boolean };
+    // Server answers an idle tab with its last copy (stale: true) and rebuilds
+    // in the background (12-50 s). Re-ask once it's had time, so the reader
+    // isn't left on hours-old news until a manual refresh.
+    if (data.stale) scheduleStaleRetry(topic);
     const rawItems = data.feed ?? data.stories?.map(s => ({ ...(s as object), type: 'article' })) ?? [];
     return parseServerFeed(rawItems);
   }
+
+  const staleRetryRef = useRef<{ topic: CategoryTopic | null; tries: number; timer: ReturnType<typeof setTimeout> | null }>({ topic: null, tries: 0, timer: null });
+  const backgroundRefreshRef = useRef<(topic: CategoryTopic) => void>(() => {});
+  function scheduleStaleRetry(topic: CategoryTopic) {
+    const st = staleRetryRef.current;
+    if (st.topic !== topic) { st.topic = topic; st.tries = 0; }
+    if (st.timer || st.tries >= 2) return;
+    st.tries += 1;
+    st.timer = setTimeout(() => {
+      st.timer = null;
+      if (activeTopicRef.current !== topic) return;
+      backgroundRefreshRef.current(topic);
+    }, 35_000);
+  }
+  useEffect(() => () => {
+    if (staleRetryRef.current.timer) clearTimeout(staleRetryRef.current.timer);
+  }, []);
 
   async function backgroundRefresh(topic: CategoryTopic, currentFeed: ServerFeedItem[]) {
     try {
@@ -569,11 +590,16 @@ export default function FeedScreen({ isVisible = true }: { isVisible?: boolean }
       feedCache.set(topic, { data: fresh, ts: Date.now() });
       // Don't trigger re-renders while hidden — apply when visible again
       if (!isVisibleRef.current) return;
+      // Reader switched tabs mid-fetch: don't put this feed behind the new
+      // tab's "new stories" pill.
+      if (activeTopicRef.current !== topic) return;
       const currentIds = new Set(feedToStories(currentFeed).map(s => s.id));
       const brandNew = feedToStories(fresh).filter(s => !currentIds.has(s.id));
       if (brandNew.length > 0) { setPendingFeed(fresh); setNewCount(brandNew.length); }
     } catch {}
   }
+
+  backgroundRefreshRef.current = (t: CategoryTopic) => { backgroundRefresh(t, allFeed); };
 
   // Topic change: serve from cache instantly, fetch in background if stale
   useEffect(() => {
@@ -797,19 +823,40 @@ export default function FeedScreen({ isVisible = true }: { isVisible?: boolean }
   // Re-rank clusters — personalized for "For You", standard scoring for topic tabs
   const rankedClusters = useMemo(() => {
     if (filteredClusters.length === 0) return filteredClusters;
-    const proxies = filteredClusters.map((c, i) => ({
+    const proxies = filteredClusters.map((c, i) => {
+      // Importance = distinct outlets on the SAME event (each article carries
+      // one source, so stories[0].sources was always 1). Theme rails group
+      // different stories, so their size isn't coverage. Age = newest report.
+      const seenPub = new Set<string>();
+      const publishers: Story['sources'] = [];
+      for (const st of (c.collection ? c.stories.slice(0, 1) : c.stories)) {
+        for (const src of st.sources ?? []) {
+          const key = (src.name ?? '').toLowerCase();
+          if (!key || seenPub.has(key)) continue;
+          seenPub.add(key);
+          publishers.push(src);
+        }
+      }
+      const newest = c.stories.reduce((best: number, st: Story) => {
+        const t = Date.parse(st.publishedAt ?? '');
+        return Number.isFinite(t) && t > best ? t : best;
+      }, 0);
+      return {
       id: c.id,
       headline: c.topicLabel,
       summary: c.subtitle,
-      sources: c.stories[0]?.sources ?? [],
-      publishedAt: c.stories[0]?.publishedAt ?? '',
+      sources: publishers,
+      publishedAt: newest ? new Date(newest).toISOString() : (c.stories[0]?.publishedAt ?? ''),
       imageUrl: c.stories[0]?.imageUrl ?? '',
       isBreaking: c.isBreaking,
-      isTrending: c.stories.length >= 3,
+      isTrending: !c.collection && publishers.length >= 3,
+      _articleCount: c.collection ? 1 : c.stories.length,
+      _isRail: Boolean(c.collection),
       _i: i,
       _category: (c as any)._category,
       _categoryBonus: 0,
-    }));
+      };
+    });
 
     if (activeTopic === 'myspace') {
       const proxiesWithInterest = proxies.map(p => ({
