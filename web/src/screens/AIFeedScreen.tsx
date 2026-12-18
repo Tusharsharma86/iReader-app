@@ -668,7 +668,7 @@ export default function AIFeedScreen() {
         .aif-text-bounce { animation: aifTextBounce 0.55s cubic-bezier(0.34, 1.56, 0.64, 1) both; }
         /* Tap feedback — dim + tiny scale on press. CSS-only so no React rerenders.
            Skip off-screen card paint with content-visibility. */
-        .aif-card { transition: filter 0.18s ease, transform 0.18s cubic-bezier(0.4, 0, 0.2, 1); content-visibility: auto; contain-intrinsic-size: calc(100dvh - 80px); }
+        .aif-card { transition: filter 0.18s ease, transform 0.18s cubic-bezier(0.4, 0, 0.2, 1); content-visibility: auto; contain-intrinsic-size: calc(var(--app-h, 100dvh) - 80px); }
         .aif-card:active { filter: brightness(0.88); transform: scale(0.992); }
         @keyframes aifCelebrate { 0% { transform: scale(0.5) rotate(-20deg); opacity: 0; } 60% { transform: scale(1.25) rotate(8deg); opacity: 1; } 100% { transform: scale(1) rotate(0deg); opacity: 1; } }
         .aif-celebrate { animation: aifCelebrate 0.7s cubic-bezier(0.34, 1.56, 0.64, 1) both; }
@@ -749,7 +749,7 @@ function FullPreviewCard({ item, index, total, onOpen }: {
       onTouchMove={handleTouchMove}
       className="aif-card"
       style={{
-        height: 'calc(100dvh - 80px)', minHeight: 'calc(100dvh - 80px)',
+        height: 'calc(var(--app-h, 100dvh) - 80px)', minHeight: 'calc(var(--app-h, 100dvh) - 80px)',
         scrollSnapAlign: 'start', scrollSnapStop: 'always',
         position: 'relative',
         overflow: 'hidden',
@@ -1250,7 +1250,7 @@ function DeepDiveOverlay({ item, onClose, onOpenRelated }: { item: FeedItem; onC
       onTouchEnd={onTouchEnd}
       onTouchCancel={onTouchEnd}
       style={{
-        position: 'fixed', inset: 0, zIndex: 200,
+        position: 'fixed', inset: '0 0 calc(-1 * var(--vp-gap, 0px)) 0', zIndex: 200,
         background: bgGradient,
         overflowY: 'auto',
         WebkitOverflowScrolling: 'touch',
@@ -1882,7 +1882,7 @@ function TopicPill({ current, onChange }: { current: string; onChange: (t: strin
       </button>
       {open && (
         <>
-          <div onClick={() => setOpen(false)} style={{ position: 'fixed', inset: 0, zIndex: 19 }} />
+          <div onClick={() => setOpen(false)} style={{ position: 'fixed', inset: '0 0 calc(-1 * var(--vp-gap, 0px)) 0', zIndex: 19 }} />
           <div style={{
             position: 'absolute', top: 'calc(100% + 6px)', left: 0, zIndex: 20,
             minWidth: 180, padding: 4, borderRadius: 12,

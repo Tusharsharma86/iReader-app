@@ -98,7 +98,7 @@ export function TabBar() {
       style={{
         position: 'fixed',
         left: 20, right: 20,
-        bottom: 'max(16px, env(safe-area-inset-bottom, 0px))',
+        bottom: 'calc(max(16px, env(safe-area-inset-bottom, 0px)) - var(--vp-gap, 0px))',
         maxWidth: 440,
         margin: '0 auto',
         display: 'flex', justifyContent: 'center',

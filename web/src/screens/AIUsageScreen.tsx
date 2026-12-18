@@ -67,7 +67,7 @@ export default function AIUsageScreen() {
   const peakMax = Math.max(1, ...peakHour);
 
   return (
-    <div style={{ minHeight: '100dvh', background: '#080808', paddingBottom: 100 }}>
+    <div style={{ minHeight: 'var(--app-h, 100dvh)', background: '#080808', paddingBottom: 100 }}>
       {/* Header */}
       <div style={{
         position: 'sticky', top: 0, zIndex: 10, background: 'rgba(8,8,8,0.94)',

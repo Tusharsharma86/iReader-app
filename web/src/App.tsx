@@ -136,7 +136,7 @@ function ThemeApplier({ children }: { children: React.ReactNode }) {
   return (
     <div style={{
       width: '100%',
-      height: '100dvh',
+      height: 'var(--app-h, 100dvh)',
       filter: lightActive ? 'invert(1) hue-rotate(180deg)' : 'none',
       transition: 'filter 0.25s ease',
     }}>
