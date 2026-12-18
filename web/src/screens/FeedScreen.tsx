@@ -235,12 +235,13 @@ function ClusterSection({ cluster, soloCardWidth, allStories }: {
         <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8, justifyContent: 'space-between' }}>
           <div style={{ display: 'flex', alignItems: 'flex-start', gap: 6, flex: 1, minWidth: 0 }}>
             {canTimeline && (
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#5A5A5A" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0, marginTop: 4 }}>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#5A5A5A" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0, marginTop: 5 }}>
                 <circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>
               </svg>
             )}
             <div style={{
-              color: '#fff', fontSize: 15, fontWeight: 800, letterSpacing: -0.2, lineHeight: 1.3,
+              // One step above the 14.5px card headline (same 23:20 ratio as native).
+              color: '#fff', fontSize: 17, fontWeight: 800, letterSpacing: -0.3, lineHeight: 1.28,
               display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden',
             }}>
               {cluster.topicLabel}
