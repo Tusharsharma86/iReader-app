@@ -1,0 +1,311 @@
+// Web port of the native app's utils/aiFeedStore.ts. AI Feed data: same tabs as the main feed, each story with up to 5 AI
+// points the server prepared ahead of time (/feed?points=1). Kept in memory
+// and localStorage, and prefetched for every tab at app start, so the AI Feed
+// opens on ready cards with no spinner and no wait on a model.
+import type { Story } from '../types';
+import { isBlockedHeadline } from './contentFilters';
+import { importanceDecay, importanceDecayScore, storyBreadth } from './importance';
+import { entityBoostScore } from './entityFollowStore';
+import { rankStories } from './personalization';
+
+const FEED_API = 'https://ireader.onrender.com/api/news/feed';
+const CACHE_PREFIX = '@aifeed_v4_';
+const MAX_CARDS = 60;
+const MAX_STORIES_PER_CARD = 8;
+
+// Same tabs and labels as the web main feed (FeedScreen), native colours.
+export const AI_TABS = [
+  { topic: 'myspace',        label: 'For You',  color: '#FF6B9D' },
+  { topic: 'breaking',       label: 'Breaking', color: '#FF5555' },
+  { topic: 'technology',     label: 'Tech',     color: '#4A90D9' },
+  { topic: 'india-politics', label: 'India',    color: '#FF9500' },
+  { topic: 'geopolitics',    label: 'World',    color: '#4ECDC4' },
+  { topic: 'markets',        label: 'Markets',  color: '#22C55E' },
+  { topic: 'business',       label: 'Business', color: '#A29BFE' },
+] as const;
+export type AiTopic = typeof AI_TABS[number]['topic'];
+export const REAL_AI_TOPICS = AI_TABS.filter(t => t.topic !== 'myspace').map(t => t.topic);
+
+export interface AiCard {
+  key: string;
+  kicker: string;                       // cluster label, or the outlet for a single
+  primary: Story;
+  allStories: Story[];
+  sources: { name: string; url: string }[];
+  points: string[] | null;              // AI points, null until the server has them
+  summary: string;
+  newestAt: string;
+  category: string;
+}
+
+type ApiStory = Story & { type?: string; aiPoints?: string[] };
+interface ApiItem {
+  type?: string;
+  topicTitle?: string;
+  topicSummary?: string;
+  collection?: boolean;
+  articles?: ApiStory[];
+  aiPoints?: string[];
+}
+
+const LIVE_BLOG_RE = /\b(live( blog| updates?)?|live:|\s[-–]\s*live\s*$|rolling coverage|as it happens)\b/i;
+const INDIA_DEAL_RE = /\b(emi|bank offer|under ₹|under rs\.?|under inr|percent off|flipkart|amazon (sale|prime day|great)|big billion)\b/i;
+
+function decode(s: string): string {
+  return s.replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').trim();
+}
+
+function isExcluded(s?: { headline?: string; summary?: string; sources?: { name?: string }[] }): boolean {
+  if (!s) return true;
+  const source = s.sources?.[0]?.name;
+  const opts = { allowSports: true, allowEntertainment: true };
+  if (isBlockedHeadline(s.headline ?? '', source, opts)) return true;
+  if (s.summary && isBlockedHeadline(s.summary, source, opts)) return true;
+  if (INDIA_DEAL_RE.test(`${s.headline || ''} ${s.summary || ''}`)) return true;
+  return false;
+}
+
+function dedupeSources(arr: { name: string; url: string }[]): { name: string; url: string }[] {
+  const seen = new Set<string>();
+  const out: { name: string; url: string }[] = [];
+  for (const s of arr) {
+    const k = (s?.name || '').toLowerCase().trim();
+    if (!k || seen.has(k)) continue;
+    seen.add(k);
+    out.push({ name: s.name, url: s.url });
+  }
+  return out;
+}
+
+function cleanPoints(p?: string[]): string[] | null {
+  if (!Array.isArray(p)) return null;
+  const out = p.map(x => decode(String(x ?? ''))).filter(x => x.length > 10).slice(0, 5);
+  return out.length >= 3 ? out : null;
+}
+
+function newestOf(stories: Story[]): string {
+  let best = 0; let iso = stories[0]?.publishedAt ?? '';
+  for (const s of stories) {
+    const t = Date.parse(s.publishedAt ?? '');
+    if (Number.isFinite(t) && t > best) { best = t; iso = s.publishedAt; }
+  }
+  return iso;
+}
+
+// Lead story of a cluster: not a live blog, with a picture, from the best
+// covered report.
+function pickPrimary(articles: Story[]): Story {
+  const pool0 = articles.filter(s => !LIVE_BLOG_RE.test(s.headline ?? ''));
+  const pool = pool0.length ? pool0 : articles;
+  const withImg = pool.filter(s => !!s.imageUrl);
+  return (withImg.length ? withImg : pool)[0];
+}
+
+function singleCard(s: ApiStory, category: string): AiCard | null {
+  if (!s?.headline || !s.publishedAt || LIVE_BLOG_RE.test(s.headline) || isExcluded(s)) return null;
+  const sources = dedupeSources(s.sources ?? []);
+  return {
+    key: `${category}:${s.id}`,
+    kicker: sources[0]?.name ?? '',
+    primary: s,
+    allStories: [s],
+    sources,
+    points: cleanPoints(s.aiPoints),
+    summary: decode(s.aiSummary || s.summary || ''),
+    newestAt: s.publishedAt,
+    category,
+  };
+}
+
+export function parseAiFeed(raw: unknown, category: string): AiCard[] {
+  const items: ApiItem[] = Array.isArray(raw) ? raw as ApiItem[]
+    : Array.isArray((raw as { feed?: unknown })?.feed) ? (raw as { feed: ApiItem[] }).feed : [];
+  const out: AiCard[] = [];
+  for (const it of items) {
+    if (it.type === 'cluster' && Array.isArray(it.articles) && it.articles.length > 0) {
+      if (it.collection) {
+        // A theme rail holds different stories: each gets its own card.
+        for (const a of it.articles) { const c = singleCard(a, category); if (c) out.push(c); }
+        continue;
+      }
+      const articles = it.articles.filter(a => a?.headline && !isExcluded(a));
+      if (articles.length === 0) continue;
+      const primary = pickPrimary(articles);
+      const stories = articles.slice(0, MAX_STORIES_PER_CARD);
+      out.push({
+        key: `${category}:${primary.id}`,
+        kicker: decode(it.topicTitle ?? ''),
+        primary,
+        allStories: stories,
+        sources: dedupeSources(articles.flatMap(a => a.sources ?? [])),
+        points: cleanPoints(it.aiPoints),
+        summary: decode(it.topicSummary || primary.aiSummary || primary.summary || ''),
+        newestAt: newestOf(articles),
+        category,
+      });
+    } else {
+      const c = singleCard(it as ApiStory, category);
+      if (c) out.push(c);
+    }
+  }
+  // One card per story (a story can sit in a rail and stand alone too).
+  const seen = new Set<string>();
+  return out.filter(c => (seen.has(c.key) ? false : (seen.add(c.key), true)));
+}
+
+// Importance x decay, the same formula the main feed and server use.
+export function rankAiCards(cards: AiCard[]): AiCard[] {
+  return cards
+    .map(c => {
+      const hoursOld = Math.max(0, (Date.now() - (Date.parse(c.newestAt) || 0)) / 3_600_000);
+      const names = c.sources.map(s => s.name);
+      const decay = importanceDecay(storyBreadth(names.length, c.allStories.length), hoursOld);
+      const boost = entityBoostScore(c.primary.headline ?? '', c.summary) * decay * 0.25;
+      return { c, score: importanceDecayScore(names, c.allStories.length, hoursOld) + boost };
+    })
+    .sort((a, b) => b.score - a.score)
+    .map(x => x.c);
+}
+
+// MySpace: the best of every tab, one card per story, in the personal order
+// the main feed's MySpace uses.
+function buildMySpace(): AiCard[] {
+  const seen = new Set<string>();
+  const pool: AiCard[] = [];
+  for (const t of REAL_AI_TOPICS) {
+    for (const c of (mem[t]?.cards ?? []).slice(0, 25)) {
+      const k = (c.primary.sources?.[0]?.url || c.primary.headline).toLowerCase();
+      if (seen.has(k)) continue;
+      seen.add(k);
+      pool.push(c);
+    }
+  }
+  const proxies = pool.map((c, i) => ({
+    _i: i,
+    headline: c.primary.headline,
+    aiSummary: c.summary,
+    sources: c.sources,
+    _articleCount: c.allStories.length,
+    publishedAt: c.newestAt,
+  }));
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  return (rankStories(proxies as any) as any[]).map((p: any) => pool[p._i]).slice(0, MAX_CARDS);
+}
+
+// ── Store ──────────────────────────────────────────────────────────────────
+type Entry = { cards: AiCard[]; at: number };
+const mem: Partial<Record<AiTopic, Entry>> = {};
+const listeners = new Set<(topic: AiTopic) => void>();
+const inflight = new Map<string, Promise<AiCard[]>>();
+
+function emit(topic: AiTopic) { for (const l of listeners) l(topic); }
+export function subscribeAiFeed(fn: (topic: AiTopic) => void): () => void {
+  listeners.add(fn);
+  return () => { listeners.delete(fn); };
+}
+
+export function getAiCards(topic: AiTopic): Entry | null {
+  if (topic === 'myspace') {
+    const parts = REAL_AI_TOPICS.map(t => mem[t]).filter(Boolean) as Entry[];
+    if (parts.length === 0) return null;
+    return { cards: buildMySpace(), at: Math.min(...parts.map(p => p.at)) };
+  }
+  return mem[topic] ?? null;
+}
+
+// Restore every tab from disk into memory (instant first paint).
+let restored = false;
+export function restoreAiFeed(): void {
+  if (restored) return;
+  restored = true;
+  for (const t of REAL_AI_TOPICS) {
+    if (mem[t]) continue;
+    try {
+      const v = localStorage.getItem(CACHE_PREFIX + t);
+      if (!v) continue;
+      const e = JSON.parse(v) as Entry;
+      if (Array.isArray(e.cards)) mem[t] = e;
+    } catch {}
+  }
+}
+
+function saveTab(topic: AiTopic, entry: Entry) {
+  try { localStorage.setItem(CACHE_PREFIX + topic, JSON.stringify(entry)); }
+  catch {
+    // Storage full: drop the other AI Feed tabs' copies and try once more.
+    try {
+      for (const t of REAL_AI_TOPICS) if (t !== topic) localStorage.removeItem(CACHE_PREFIX + t);
+      localStorage.setItem(CACHE_PREFIX + topic, JSON.stringify(entry));
+    } catch {}
+  }
+}
+
+function prefetchImages(urls: string[]) {
+  for (const u of urls) { const img = new Image(); img.decoding = 'async'; img.src = u; }
+}
+
+async function fetchOne(topic: AiTopic): Promise<AiCard[]> {
+  const run = async () => {
+    let r: Response | null = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        r = await fetch(`${FEED_API}?topic=${topic}&points=1`);
+        if (r.ok) break;
+        if (r.status !== 502 && r.status !== 503) break;
+      } catch { r = null; }
+      await new Promise(res => setTimeout(res, 6000)); // Render cold start
+    }
+    if (!r || !r.ok) throw new Error(r ? `HTTP ${r.status}` : 'Network error');
+    const cards = rankAiCards(parseAiFeed(await r.json(), topic)).slice(0, MAX_CARDS);
+    if (cards.length > 0) {
+      const entry = { cards, at: Date.now() };
+      mem[topic] = entry;
+      saveTab(topic, entry);
+      emit(topic);
+      emit('myspace');
+      // Pictures of the first cards load before the tab is opened.
+      const urls = cards.slice(0, 6).map(c => c.primary.imageUrl).filter(Boolean) as string[];
+      if (urls.length) prefetchImages(urls);
+    }
+    return cards;
+  };
+  let p = inflight.get(topic);
+  if (!p) {
+    p = run().finally(() => { inflight.delete(topic); });
+    inflight.set(topic, p);
+  }
+  return p;
+}
+
+// Fetch one tab (MySpace = every tab). Throws only when nothing could be loaded.
+export async function refreshAiTab(topic: AiTopic): Promise<AiCard[]> {
+  if (topic === 'myspace') {
+    const res = await Promise.allSettled(REAL_AI_TOPICS.map(t => fetchOne(t)));
+    if (res.every(r => r.status === 'rejected')) throw (res[0] as PromiseRejectedResult).reason;
+    return getAiCards('myspace')?.cards ?? [];
+  }
+  return fetchOne(topic);
+}
+
+// How many of the first cards still lack points (server still preparing).
+export function missingPointsTop(cards: AiCard[], n = 10): number {
+  return cards.slice(0, n).filter(c => !c.points).length;
+}
+
+// App start: restore from disk, then fetch every tab one by one in the
+// background (spaced so the server is not hit with six builds at once).
+let prefetchStarted = false;
+export function prefetchAllAiTabs(): void {
+  if (prefetchStarted) return;
+  prefetchStarted = true;
+  (async () => {
+    restoreAiFeed();
+    for (const t of REAL_AI_TOPICS) {
+      const e = mem[t];
+      if (e && Date.now() - e.at < 10 * 60_000) continue;
+      try { await fetchOne(t); } catch {}
+      await new Promise(res => setTimeout(res, 1500));
+    }
+  })().catch(() => {});
+}
