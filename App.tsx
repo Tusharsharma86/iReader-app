@@ -23,7 +23,7 @@ import SourcesScreen from './screens/SourcesScreen';
 import { SettingsProvider, useSettings } from './contexts/SettingsContext';
 import { SourceProvider } from './contexts/SourceContext';
 import { SavedProvider } from './contexts/SavedContext';
-import { FeedStackParamList, RootTabParamList, SettingsStackParamList, ExploreStackParamList, BriefingStackParamList } from './types/navigation';
+import { FeedStackParamList, RootTabParamList, SettingsStackParamList, ExploreStackParamList, BriefingStackParamList, AIFeedStackParamList } from './types/navigation';
 import BriefingScreen from './screens/BriefingScreen';
 import FavSourcesScreen from './screens/FavSourcesScreen';
 import UsageScreen from './screens/UsageScreen';
@@ -133,6 +133,7 @@ function handleWidgetUrl(url: string | null) {
 const Tab = createBottomTabNavigator<RootTabParamList>();
 const FeedStack = createNativeStackNavigator<FeedStackParamList>();
 const BriefingStack = createNativeStackNavigator<BriefingStackParamList>();
+const AIFeedStack = createNativeStackNavigator<AIFeedStackParamList>();
 const ExploreStack = createNativeStackNavigator<ExploreStackParamList>();
 const SettingsStack = createNativeStackNavigator<SettingsStackParamList>();
 
@@ -319,6 +320,15 @@ function FeedNavigator() {
       <FeedStack.Screen name="StoryTimeline" component={StoryTimelineScreen} />
       <FeedStack.Screen name="Article" component={ArticleScreen} />
     </FeedStack.Navigator>
+  );
+}
+
+function AIFeedNavigator() {
+  return (
+    <AIFeedStack.Navigator screenOptions={{ headerShown: false, animation: 'slide_from_right', contentStyle: { backgroundColor: '#080808' } }}>
+      <AIFeedStack.Screen name="AIFeedHome" component={AIFeedScreen} />
+      <AIFeedStack.Screen name="Article" component={ArticleScreen} />
+    </AIFeedStack.Navigator>
   );
 }
 
@@ -560,7 +570,7 @@ export default function App() {
           <Tab.Screen name="Briefing" component={BriefingNavigator} />
           <Tab.Screen name="Feed"     component={FeedNavigator} />
           <Tab.Screen name="Explore"  component={ExploreNavigator} />
-          <Tab.Screen name="AIFeed"   component={AIFeedScreen} />
+          <Tab.Screen name="AIFeed"   component={AIFeedNavigator} />
           <Tab.Screen name="Saved"    component={SavedScreen} />
           <Tab.Screen name="Settings" component={SettingsNavigator} />
         </Tab.Navigator>

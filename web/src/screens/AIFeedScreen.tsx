@@ -5,7 +5,8 @@ import { useSettings } from '../contexts/SettingsContext';
 import { useSource } from '../contexts/SourceContext';
 import { darken, lighten, getArticleColor } from '../utils/colors';
 import { FALLBACK_IMG } from '../utils/fallback';
-import { trackDeepDive } from '../utils/personalization';
+import { trackArticleOpen, trackDeepDive } from '../utils/personalization';
+import { useRouter } from '../contexts/RouterContext';
 import { importanceDecayScore, importanceDecay, storyBreadth } from '../utils/importance';
 import { toggleFollow, isFollowing } from '../utils/followStore';
 import { toggleFollowEntity, getFollowedEntities, clearFollowedEntities, entityBoostScore } from '../utils/entityFollowStore';
@@ -408,6 +409,34 @@ export default function AIFeedScreen() {
   const [openedItem, setOpenedItem] = useState<FeedItem | null>(null);
   const [itemHistory, setItemHistory] = useState<FeedItem[]>([]);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const { navigate } = useRouter();
+  // Opening an article unmounts this screen; come back to the same spot.
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (el && savedScroll.topic === topicRef.current && savedScroll.top > 0) el.scrollTop = savedScroll.top;
+  }, []);
+  const openArticle = useCallback((c: AiCard) => {
+    const s = c.primary;
+    savedScroll.topic = topicRef.current;
+    savedScroll.top = scrollRef.current?.scrollTop ?? 0;
+    trackArticleOpen(s);
+    navigate({
+      name: 'Article',
+      params: {
+        id: s.id,
+        url: s.sources?.[0]?.url ?? '',
+        image: c.imageUrl || s.imageUrl || '',
+        headline: s.headline,
+        summary: c.summary || s.aiSummary || s.summary || '',
+        source: s.sources?.[0]?.name ?? '',
+        publishedAt: s.publishedAt,
+        dominantColor: getArticleColor(s.id || s.headline),
+        sources: JSON.stringify(c.sources.length ? c.sources : (s.sources ?? [])),
+        allStories: JSON.stringify(c.allStories.slice(0, 30)),
+        sourceBias: s.sourceBias,
+      },
+    });
+  }, [navigate]);
   const retryRef = useRef<{ topic: AiTopic | null; tries: number; timer: ReturnType<typeof setTimeout> | null }>({ topic: null, tries: 0, timer: null });
 
   // Deep Dive overlay can't sit above the TabBar's stacking context: hide it.
@@ -597,7 +626,8 @@ export default function AIFeedScreen() {
                 key={c.key}
                 card={c}
                 accent={AI_TABS.find(t => t.topic === c.category)?.color ?? tabMeta.color}
-                onOpen={() => { setOpenedItem(c); trackDeepDive(c.primary); }}
+                onOpen={() => openArticle(c)}
+                onDeepDive={() => { setOpenedItem(c); trackDeepDive(c.primary); }}
               />
             ))}
             {cards.length === 0 ? (
@@ -643,9 +673,11 @@ export default function AIFeedScreen() {
   );
 }
 
+const savedScroll = { topic: '' as string, top: 0 };
+
 // ── Big card: picture, headline, AI points ─────────────────────────────────
-const BigCard = React.memo(function BigCard({ card, accent, onOpen }: {
-  card: AiCard; accent: string; onOpen: () => void;
+const BigCard = React.memo(function BigCard({ card, accent, onOpen, onDeepDive }: {
+  card: AiCard; accent: string; onOpen: () => void; onDeepDive: () => void;
 }) {
   const story = card.primary;
   // Try each same-story picture in turn before the fallback.
@@ -697,6 +729,13 @@ const BigCard = React.memo(function BigCard({ card, accent, onOpen }: {
           {lead}{more > 0 ? `  ·  +${more} ${more === 1 ? 'outlet' : 'outlets'}` : ''}
         </div>
 
+        {/* Every card: the summary first, then the AI points once ready. */}
+        {card.summary ? (
+          <div style={{
+            marginTop: 12, color: 'rgba(255,255,255,0.62)', fontSize: 15, lineHeight: 1.47,
+            display: '-webkit-box', WebkitLineClamp: card.points ? 3 : 4, WebkitBoxOrient: 'vertical', overflow: 'hidden',
+          }}>{card.summary}</div>
+        ) : null}
         {card.points ? (
           <div style={{ marginTop: 12, display: 'flex', flexDirection: 'column', gap: 10 }}>
             {card.points.map((p, i) => (
@@ -708,18 +747,17 @@ const BigCard = React.memo(function BigCard({ card, accent, onOpen }: {
               </div>
             ))}
           </div>
-        ) : card.summary ? (
-          <div style={{
-            marginTop: 12, color: 'rgba(255,255,255,0.62)', fontSize: 15, lineHeight: 1.47,
-            display: '-webkit-box', WebkitLineClamp: 4, WebkitBoxOrient: 'vertical', overflow: 'hidden',
-          }}>{card.summary}</div>
         ) : null}
 
         <div style={{ display: 'flex', gap: 8, marginTop: 16, flexWrap: 'wrap' }}>
-          <div style={{
-            display: 'flex', alignItems: 'center', gap: 6, padding: '7px 12px', borderRadius: 16,
-            border: `1px solid ${accent}66`, color: accent, fontSize: 12.5, fontWeight: 700,
-          }}>
+          <div
+            role="button"
+            onClick={e => { e.stopPropagation(); onDeepDive(); }}
+            style={{
+              display: 'flex', alignItems: 'center', gap: 6, padding: '7px 12px', borderRadius: 16,
+              border: `1px solid ${accent}66`, color: accent, fontSize: 12.5, fontWeight: 700, cursor: 'pointer',
+            }}
+          >
             <SparkleIcon color={accent} size={13} /> Deep dive
           </div>
           {url && (

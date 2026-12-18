@@ -69,3 +69,9 @@ export type BriefingStackParamList = {
   BriefingHome: undefined;
   Article: FeedStackParamList['Article'];
 };
+
+// AI Feed opens a card's article on top of itself, like Briefing.
+export type AIFeedStackParamList = {
+  AIFeedHome: undefined;
+  Article: FeedStackParamList['Article'];
+};
