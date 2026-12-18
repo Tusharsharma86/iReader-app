@@ -9,7 +9,7 @@ import { entityBoostScore } from './entityFollowStore';
 import { rankStories } from './personalization';
 
 const FEED_API = 'https://ireader.onrender.com/api/news/feed';
-const CACHE_PREFIX = '@aifeed_v7_'; // v7: images fallback list, same-story time
+const CACHE_PREFIX = '@aifeed_v8_'; // v8: summary picked on every card
 const MAX_CARDS = 60;
 const MAX_STORIES_PER_CARD = 8;
 
@@ -114,6 +114,19 @@ function pickPrimary(articles: Story[], title: string): Story {
   return best;
 }
 
+// Card text: the first candidate that reads like a real summary. Skips
+// newsletter/promo blurbs and ones that only repeat the headline.
+const PROMO_RE = /\b(become a .{0,20}member|subscribe|sign up|newsletter|click here|download the app|read more at)\b/i;
+function pickSummary(headline: string, cands: (string | undefined)[]): string {
+  for (const c of cands) {
+    const t = decode(c ?? '').trim();
+    if (t.length < 40 || PROMO_RE.test(t)) continue;
+    if (titleMatch(t, headline) >= 0.7 && t.length < headline.length * 1.6) continue;
+    return t;
+  }
+  return '';
+}
+
 function singleCard(s: ApiStory, category: string): AiCard | null {
   if (!s?.headline || !s.publishedAt || LIVE_BLOG_RE.test(s.headline) || isExcluded(s)) return null;
   const sources = dedupeSources(s.sources ?? []);
@@ -126,7 +139,7 @@ function singleCard(s: ApiStory, category: string): AiCard | null {
     points: cleanPoints(s.aiPoints),
     imageUrl: s.imageUrl || '',
     images: s.imageUrl ? [s.imageUrl] : [],
-    summary: decode(s.aiSummary || s.summary || ''),
+    summary: pickSummary(s.headline ?? '', [s.aiSummary, s.summary]),
     newestAt: s.publishedAt,
     category,
   };
@@ -177,7 +190,8 @@ export function parseAiFeed(raw: unknown, category: string): AiCard[] {
         points: cleanPoints(it.aiPoints),
         imageUrl,
         images,
-        summary: decode(it.topicSummary || primary.aiSummary || primary.summary || ''),
+        summary: pickSummary(lead, [it.topicSummary, primary.aiSummary, primary.summary,
+          ...onStory.filter(a => a !== primary).flatMap(a => [a.aiSummary, a.summary])]),
         newestAt: newestOf(onStory),   // same-story reports only
         category,
       });

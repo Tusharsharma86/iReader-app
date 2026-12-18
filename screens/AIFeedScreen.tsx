@@ -29,7 +29,7 @@ import { useSettings } from '../contexts/SettingsContext';
 import { useSource } from '../contexts/SourceContext';
 import { tabBarTranslateY, useTabBarAutoHide } from '../utils/tabBarAnim';
 import { trackAiUsage, trackArticleRead } from '../utils/usageTracker';
-import { trackDeepDive } from '../utils/personalization';
+import { trackArticleOpen, trackDeepDive } from '../utils/personalization';
 import { toggleFollow, isFollowing, loadFollowed } from '../utils/followStore';
 import { toggleFollowEntity, getFollowedEntities, clearFollowedEntities, entityBoostScore } from '../utils/entityFollowStore';
 import { importanceDecayScore, importanceDecay, storyBreadth } from '../utils/importance';
@@ -502,9 +502,31 @@ export default function AIFeedScreen() {
   const tabMeta = AI_TABS.find(t => t.topic === topic) ?? AI_TABS[1];
   const colorFor = useCallback((c: AiCard) => (AI_TABS.find(t => t.topic === c.category)?.color ?? tabMeta.color), [tabMeta.color]);
 
+  // Tapping a card opens the article itself, same screen as the main feed;
+  // the Deep dive button opens the AI deep dive.
+  const openArticle = useCallback((c: AiCard) => {
+    const s = c.primary;
+    trackArticleOpen(s);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    (navigation as any).navigate('Article', {
+      id: s.id,
+      url: s.sources?.[0]?.url ?? '',
+      image: c.imageUrl || s.imageUrl || '',
+      headline: s.headline,
+      summary: c.summary || s.aiSummary || s.summary || '',
+      source: s.sources?.[0]?.name ?? '',
+      publishedAt: s.publishedAt,
+      dominantColor: getArticleColor(s.id || s.headline),
+      sources: JSON.stringify(c.sources.length ? c.sources : (s.sources ?? [])),
+      allStories: JSON.stringify(c.allStories.slice(0, 30)),
+      sourceBias: s.sourceBias,
+    });
+  }, [navigation]);
+
   const renderCard = useCallback(({ item }: { item: AiCard }) => (
-    <BigCard card={item} width={cardW} accent={colorFor(item)} onOpen={() => setOpenedItem(item)} />
-  ), [cardW, colorFor, setOpenedItem]);
+    <BigCard card={item} width={cardW} accent={colorFor(item)}
+      onOpen={() => openArticle(item)} onDeepDive={() => setOpenedItem(item)} />
+  ), [cardW, colorFor, setOpenedItem, openArticle]);
 
   return (
     <View style={styles.container} onLayout={onRootLayout}>
@@ -616,8 +638,8 @@ function AiHeader({ topInset, tabs, active, onPick }: {
 }
 
 // ── Big card: picture, headline, AI points ─────────────────────────────────
-const BigCard = React.memo(function BigCard({ card, width, accent, onOpen }: {
-  card: AiCard; width: number; accent: string; onOpen: () => void;
+const BigCard = React.memo(function BigCard({ card, width, accent, onOpen, onDeepDive }: {
+  card: AiCard; width: number; accent: string; onOpen: () => void; onDeepDive: () => void;
 }) {
   const story = card.primary;
   const imgH = Math.round(Math.min(width * 0.6, 340));
@@ -668,6 +690,12 @@ const BigCard = React.memo(function BigCard({ card, width, accent, onOpen }: {
           {lead}{more > 0 ? `  ·  +${more} ${more === 1 ? 'outlet' : 'outlets'}` : ''}
         </Text>
 
+        {/* Every card: the summary first, then the AI points once ready. */}
+        {card.summary ? (
+          <Text style={[bigStyles.point, { marginTop: 12, color: 'rgba(255,255,255,0.62)' }]} numberOfLines={card.points ? 3 : 4}>
+            {card.summary}
+          </Text>
+        ) : null}
         {card.points ? (
           <View style={{ marginTop: 12, gap: 10 }}>
             {card.points.map((p, i) => (
@@ -677,17 +705,13 @@ const BigCard = React.memo(function BigCard({ card, width, accent, onOpen }: {
               </View>
             ))}
           </View>
-        ) : card.summary ? (
-          <Text style={[bigStyles.point, { marginTop: 12, color: 'rgba(255,255,255,0.62)' }]} numberOfLines={4}>
-            {card.summary}
-          </Text>
         ) : null}
 
         <View style={bigStyles.actions}>
-          <View style={[bigStyles.actionBtn, { borderColor: accent + '66' }]}>
+          <Pressable hitSlop={6} onPress={onDeepDive} style={[bigStyles.actionBtn, { borderColor: accent + '66' }]}>
             <Ionicons name="sparkles" size={13} color={accent} />
             <Text style={[bigStyles.actionText, { color: accent }]}>Deep dive</Text>
-          </View>
+          </Pressable>
           {url ? (
             <Pressable
               hitSlop={6}
