@@ -83,7 +83,7 @@ function InlineTopicInterests() {
   }, [q]);
   return (
     <div>
-      <input value={q} onChange={e => setQ(e.target.value)} placeholder="Search topics" style={{ width: '100%', boxSizing: 'border-box', marginTop: 8, padding: '10px 12px', background: '#1a1a1f', border: 'none', borderRadius: 10, color: '#fff', fontSize: 13, outline: 'none' }} />
+      <input value={q} onChange={e => setQ(e.target.value)} placeholder="Search topics" style={{ width: '100%', boxSizing: 'border-box', marginTop: 8, padding: '10px 12px', background: '#1a1a1f', border: 'none', borderRadius: 10, color: '#fff', fontSize: 16, outline: 'none' }} />
       {grouped.map(group => (
         <div key={group.category}>
           <div style={miniHeader}>{group.category.toUpperCase()}</div>
@@ -207,7 +207,7 @@ function InlineSources() {
   const [q, setQ] = useState('');
   return (
     <div>
-      <input value={q} onChange={e => setQ(e.target.value)} placeholder="Search sources" style={{ width: '100%', boxSizing: 'border-box', marginTop: 8, padding: '10px 12px', background: '#1a1a1f', border: 'none', borderRadius: 10, color: '#fff', fontSize: 13, outline: 'none' }} />
+      <input value={q} onChange={e => setQ(e.target.value)} placeholder="Search sources" style={{ width: '100%', boxSizing: 'border-box', marginTop: 8, padding: '10px 12px', background: '#1a1a1f', border: 'none', borderRadius: 10, color: '#fff', fontSize: 16, outline: 'none' }} />
       {SOURCE_CATEGORIES.map(cat => {
         const items = q ? cat.sources.filter(s => s.toLowerCase().includes(q.toLowerCase())) : cat.sources;
         if (items.length === 0) return null;
@@ -240,7 +240,7 @@ export default function SettingsScreen() {
 
   return (
     <div onScroll={e => reportScroll((e.target as HTMLDivElement).scrollTop)} style={{ height: '100%', overflowY: 'auto', background: '#000', WebkitOverflowScrolling: 'touch' }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '16px 20px 24px' }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '16px 20px 24px', paddingTop: 'calc(16px + env(safe-area-inset-top, 0px))' }}>
         {canGoBack && <button onClick={goBack} style={{ background: 'none', border: 'none', cursor: 'pointer', padding: '4px 8px 4px 0', color: BLUE, fontSize: 22, lineHeight: 1 }}>‹</button>}
         <div style={{ color: '#fff', fontSize: 28, fontWeight: 800 }}>Settings</div>
       </div>

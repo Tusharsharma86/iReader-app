@@ -146,7 +146,7 @@ export default function NotifHistoryScreen() {
               value={pendingToken}
               onChange={e => setPendingToken(e.target.value)}
               placeholder="Paste your pair code (ExponentPushToken[...])"
-              style={{ width: '100%', boxSizing: 'border-box', padding: '12px 14px', borderRadius: 10, background: '#0A0A0A', border: `1px solid ${BORDER}`, color: '#FFF', fontSize: 13, fontFamily: 'monospace', outline: 'none' }}
+              style={{ width: '100%', boxSizing: 'border-box', padding: '12px 14px', borderRadius: 10, background: '#0A0A0A', border: `1px solid ${BORDER}`, color: '#FFF', fontSize: 16, fontFamily: 'monospace', outline: 'none' }}
             />
             <div onClick={savePair} style={{ marginTop: 12, padding: '11px 0', borderRadius: 10, background: pendingToken.trim() ? VIOLET : '#222', color: pendingToken.trim() ? '#000' : '#666', textAlign: 'center', fontSize: 14, fontWeight: 700, cursor: pendingToken.trim() ? 'pointer' : 'not-allowed' }}>
               Save & Sync

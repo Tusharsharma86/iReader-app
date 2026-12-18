@@ -93,7 +93,7 @@ export default function TopicInterestsScreen() {
           placeholder="Search topics"
           style={{
             flex: 1, background: 'transparent', border: 'none', outline: 'none',
-            color: '#FFF', fontSize: 14, padding: 0,
+            color: '#FFF', fontSize: 16, padding: 0,
           }}
         />
         {query.length > 0 && (

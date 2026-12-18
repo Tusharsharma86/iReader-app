@@ -67,12 +67,12 @@ export default function AIUsageScreen() {
   const peakMax = Math.max(1, ...peakHour);
 
   return (
-    <div style={{ minHeight: '100vh', background: '#080808', paddingBottom: 100 }}>
+    <div style={{ minHeight: '100dvh', background: '#080808', paddingBottom: 100 }}>
       {/* Header */}
       <div style={{
         position: 'sticky', top: 0, zIndex: 10, background: 'rgba(8,8,8,0.94)',
         backdropFilter: 'blur(12px)', borderBottom: `1px solid ${BORDER}`,
-        padding: '14px 18px', display: 'flex', alignItems: 'center', gap: 12,
+        padding: '14px 18px', paddingTop: 'calc(14px + env(safe-area-inset-top, 0px))', display: 'flex', alignItems: 'center', gap: 12,
       }}>
         <button onClick={goBack} aria-label="Back" style={{
           background: 'none', border: 'none', color: '#DDD', cursor: 'pointer',
