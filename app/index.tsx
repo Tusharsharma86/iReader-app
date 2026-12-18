@@ -1054,6 +1054,8 @@ export default function FeedScreen() {
       // depend on whether the server shaped it as a rail or a card.
       isBreaking: activeTopic === 'breaking' ? true : (c.isBreaking ?? false),
       isTrending: !c.collection && publishers.length >= 3,
+      _articleCount: c.collection ? 1 : c.stories.length,
+      _isRail: Boolean(c.collection),
       _i: i,
       _category: c._category,
       _categoryBonus: favTopics.includes(c._category ?? '') ? 5 : 0,
