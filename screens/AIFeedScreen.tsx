@@ -517,7 +517,7 @@ export default function AIFeedScreen() {
       source: s.sources?.[0]?.name ?? '',
       publishedAt: s.publishedAt,
       dominantColor: getArticleColor(s.id || s.headline),
-      sources: JSON.stringify(c.sources.length ? c.sources : (s.sources ?? [])),
+      sources: JSON.stringify(s.sources ?? []), // the lead's own outlets: the Article list shows this headline for each
       allStories: JSON.stringify(c.allStories.slice(0, 30)),
       sourceBias: s.sourceBias,
     });
