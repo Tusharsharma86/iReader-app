@@ -9,6 +9,7 @@ import { trackDeepDive } from '../utils/personalization';
 import { importanceDecayScore, importanceDecay, storyBreadth } from '../utils/importance';
 import { toggleFollow, isFollowing } from '../utils/followStore';
 import { toggleFollowEntity, getFollowedEntities, clearFollowedEntities, entityBoostScore } from '../utils/entityFollowStore';
+import { AI_TABS, type AiCard, type AiTopic, getAiCards, missingPointsTop, prefetchAllAiTabs, refreshAiTab, restoreAiFeed, subscribeAiFeed } from '../utils/aiFeedStore';
 
 const FEED_API_BASE = 'https://ireader.onrender.com/api/news/feed';
 // Topic rotation for infinite scroll — once we run low on cards we pull the
@@ -364,284 +365,252 @@ function dedupeSources(arr: { name: string; url: string }[]): { name: string; ur
   return out;
 }
 
+// ── Main screen ─────────────────────────────────────────────────────────────
+// Same as the native app: big cards, each with its picture and up to 5 AI
+// points prepared on the server ahead of time (utils/aiFeedStore). Same tabs
+// as the main feed. Every tab is loaded in the background and kept in
+// localStorage, so the feed opens on ready cards. A card without points yet
+// shows its summary instead of a spinner. Tap a card for the Deep Dive.
+const AI_TAB_KEY = '@aifeed_tab_v1';
+
+function agoShort(iso: string): string {
+  const t = Date.parse(iso);
+  if (!Number.isFinite(t)) return '';
+  const mins = Math.max(0, Math.round((Date.now() - t) / 60000));
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.round(mins / 60);
+  if (hrs < 24) return `${hrs}h ago`;
+  return `${Math.round(hrs / 24)}d ago`;
+}
+
 export default function AIFeedScreen() {
   const { activeSources } = useSource();
-  const [items, setItems] = useState<FeedItem[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [loadingMore, setLoadingMore] = useState(false);
+  const { hiddenTopics } = useSettings();
+  const { reportScroll, hide: hideTabBar, show: showTabBar } = useTabBarActions();
+  const tabs = useMemo(
+    () => AI_TABS.filter(t => t.topic === 'myspace' || !hiddenTopics.includes(t.topic)),
+    [hiddenTopics],
+  );
+  const initialTopic = useMemo<AiTopic>(() => {
+    restoreAiFeed();
+    try {
+      const raw = localStorage.getItem(AI_TAB_KEY);
+      if (raw && AI_TABS.some(t => t.topic === raw)) return raw as AiTopic;
+    } catch {}
+    return 'breaking';
+  }, []);
+  const [topic, setTopicState] = useState<AiTopic>(initialTopic);
+  const topicRef = useRef<AiTopic>(initialTopic);
+  topicRef.current = topic;
+  const [entry, setEntry] = useState(() => getAiCards(initialTopic));
+  const [loading, setLoading] = useState(() => !getAiCards(initialTopic));
   const [error, setError] = useState<string | null>(null);
   const [openedItem, setOpenedItem] = useState<FeedItem | null>(null);
   const [itemHistory, setItemHistory] = useState<FeedItem[]>([]);
-  const [topicCursor, setTopicCursor] = useState(0);
-  const [exhausted, setExhausted] = useState(false);
-  const [activeTopic, setActiveTopic] = useState<string>(TOPIC_QUEUE[0]);
-  const { reportScroll, hide: hideTabBar, show: showTabBar } = useTabBarActions();
-  const { deepDiveDepth } = useSettings();
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const retryRef = useRef<{ topic: AiTopic | null; tries: number; timer: ReturnType<typeof setTimeout> | null }>({ topic: null, tries: 0, timer: null });
 
-  // Pre-warm now fires eagerly on app startup via startAIFeedPreWarm() in App.tsx.
-
-
-  // Deep Dive is an in-page overlay (not a route), and its z-index can't beat
-  // the TabBar because the bar lives in a higher root stacking context. So
-  // explicitly hide the bar while the overlay is open (same pattern as the
-  // Article reader), and restore it on close.
+  // Deep Dive overlay can't sit above the TabBar's stacking context: hide it.
   useEffect(() => {
     if (openedItem) hideTabBar();
     else showTabBar();
   }, [openedItem, hideTabBar, showTabBar]);
 
-  // Listen for AI Feed tab-tap → jump to first card.
+  // AI Feed tab tapped while open → back to the top.
   useEffect(() => {
     const handler = () => scrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
     window.addEventListener('aifeed-scroll-top', handler);
     return () => window.removeEventListener('aifeed-scroll-top', handler);
   }, []);
-  // useTabBarActions returns a stable reference — calling reportScroll on every
-  // scroll tick no longer re-renders this component (only TabBar consumes visible).
-  const scrollRef = useRef<HTMLDivElement>(null);
-  const itemsRef = useRef<FeedItem[]>([]);
-  itemsRef.current = items;
 
-  // Load one topic — same as main feed: trust the server's clusters as-is,
-  // dedupe only by article ID (so the same article doesn't appear twice on
-  // load-more), drop theme collections (browse rails don't fit the AI Feed UX).
-  // No client-side merging. No cross-topic gather. No fuzzy headline dedupe.
-  const loadTopic = useCallback(async (topicIdx: number, isInitial: boolean) => {
-    const topic = TOPIC_QUEUE[topicIdx % TOPIC_QUEUE.length];
-    if (isInitial) setLoading(true); else setLoadingMore(true);
+  // Points the server is still preparing: look again shortly (twice at most).
+  const scheduleRetry = useCallback((t: AiTopic, cards: AiCard[]) => {
+    const st = retryRef.current;
+    if (st.topic !== t) { if (st.timer) clearTimeout(st.timer); st.timer = null; st.topic = t; st.tries = 0; }
+    if (st.timer || st.tries >= 2 || missingPointsTop(cards) < 3) return;
+    st.tries += 1;
+    st.timer = setTimeout(() => {
+      st.timer = null;
+      if (topicRef.current !== t) return;
+      refreshAiTab(t).catch(() => {});
+    }, 45_000);
+  }, []);
+  useEffect(() => () => { if (retryRef.current.timer) clearTimeout(retryRef.current.timer); }, []);
+
+  const load = useCallback(async (t: AiTopic, mode: 'initial' | 'silent') => {
+    if (mode === 'initial') setLoading(true);
     try {
-      const r = await fetch(`${FEED_API_BASE}?topic=${topic}`);
-      if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      const raw = await r.json();
-      const rawItems: ApiItem[] = Array.isArray(raw) ? raw : Array.isArray(raw?.feed) ? raw.feed : [];
-      const incoming = parseServerFeed(rawItems)
-        .filter(it => !it.collection) // theme collections live on the main feed only
-        .filter(it => it.primary.headline && it.primary.publishedAt)
-        .filter(it => !isExcluded(it.primary) && !it.allStories.every(isExcluded))
-        .filter(it => activeSources[it.primary.sources?.[0]?.name ?? ''] !== false);
-
-      const existingIds = new Set(itemsRef.current.map(it => it.primary.id));
-      const newOnes = incoming.filter(it => !existingIds.has(it.primary.id));
-      if (newOnes.length === 0 && !isInitial) { setExhausted(true); return; }
-
-      setItems(prev => {
-        const next = isInitial ? rankFeedItems(newOnes) : [...prev, ...newOnes];
-        if (isInitial) { try { localStorage.setItem(FEED_LIST_CACHE, JSON.stringify({ items: next, at: Date.now() })); } catch {} }
-        return next;
-      });
-      if (isInitial) setError(null);
+      const cards = await refreshAiTab(t);
+      if (topicRef.current === t) { setEntry(getAiCards(t)); setError(null); }
+      scheduleRetry(t, cards);
     } catch (e) {
-      if (isInitial) setError(String(e));
+      if (topicRef.current === t && !getAiCards(t)) setError(String(e instanceof Error ? e.message : e));
     } finally {
-      if (isInitial) setLoading(false); else setLoadingMore(false);
+      if (mode === 'initial' && topicRef.current === t) setLoading(false);
     }
-  }, [activeSources]);
+  }, [scheduleRetry]);
+
+  const showTopic = useCallback((t: AiTopic) => {
+    topicRef.current = t;
+    setTopicState(t);
+    const cached = getAiCards(t);
+    setEntry(cached);
+    setError(null);
+    setLoading(!cached);
+    scrollRef.current?.scrollTo({ top: 0 });
+    if (!cached) load(t, 'initial');
+    else if (Date.now() - cached.at > 5 * 60_000) load(t, 'silent');
+    else scheduleRetry(t, cached.cards);
+  }, [load, scheduleRetry]);
+
+  // Mount: open the last tab, then load every tab in the background.
+  useEffect(() => {
+    showTopic(initialTopic);
+    prefetchAllAiTabs();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Store updates (background loads, retries) land without a reload.
+  useEffect(() => subscribeAiFeed((t) => {
+    if (t !== topicRef.current) return;
+    const e = getAiCards(t);
+    if (e) { setEntry(e); setLoading(false); setError(null); }
+  }), []);
+
+  // Back from the background after a while: refresh quietly.
+  useEffect(() => {
+    const onVis = () => {
+      if (document.visibilityState !== 'visible') return;
+      const e = getAiCards(topicRef.current);
+      if (e && Date.now() - e.at > 10 * 60_000) load(topicRef.current, 'silent');
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => document.removeEventListener('visibilitychange', onVis);
+  }, [load]);
+
+  const pickTopic = useCallback((t: AiTopic) => {
+    if (t === topicRef.current) { scrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' }); return; }
+    try { localStorage.setItem(AI_TAB_KEY, t); } catch {}
+    showTopic(t);
+  }, [showTopic]);
 
   useEffect(() => {
-    // Pre-warm Render
-    try { fetch('https://ireader.onrender.com/api/news/sources', { cache: 'no-store' }).catch(() => {}); } catch {}
-    // Stale-while-revalidate: render cached list instantly (any age), refresh
-    // in background if older than 10 min. Avoids a skeleton on every visit.
-    try {
-      const raw = localStorage.getItem(FEED_LIST_CACHE);
-      if (raw) {
-        const c = JSON.parse(raw) as { items: FeedItem[]; at: number };
-        if (Array.isArray(c.items) && c.items.length > 0) {
-          setItems(c.items);
-          setLoading(false);
-          if (Date.now() - c.at > 10 * 60_000) setTimeout(() => loadTopic(0, false), 300);
-          return;
-        }
-      }
-    } catch {}
-    loadTopic(0, true);
-  }, [loadTopic]);
+    if (!tabs.some(t => t.topic === topic)) pickTopic(tabs[0]?.topic ?? 'breaking');
+  }, [tabs, topic, pickTopic]);
 
   // ── Pull-to-refresh ─────────────────────────────────────────────────────
   const PULL_THRESHOLD = 80;
   const [pull, setPull] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
   const pullStartY = useRef<number | null>(null);
-
   const onTouchStart = useCallback((e: React.TouchEvent) => {
     const el = scrollRef.current;
     if (!el || el.scrollTop > 0 || refreshing) return;
     pullStartY.current = e.touches[0].clientY;
   }, [refreshing]);
-
   const onTouchMove = useCallback((e: React.TouchEvent) => {
     if (pullStartY.current == null) return;
     const dy = e.touches[0].clientY - pullStartY.current;
-    if (dy > 0) {
-      // dampen so it feels like rubber
-      setPull(Math.min(120, dy * 0.5));
-      // Stop snap-scroll from intercepting once we're clearly pulling
-      if (dy > 10 && e.cancelable) e.preventDefault();
-    } else {
-      // User reversed direction — abandon the pull, let snap take over
-      pullStartY.current = null;
-      setPull(0);
-    }
+    if (dy > 0) setPull(Math.min(120, dy * 0.5));
+    else { pullStartY.current = null; setPull(0); }
   }, []);
-
   const onTouchEnd = useCallback(async () => {
     if (pullStartY.current == null) return;
     const triggered = pull >= PULL_THRESHOLD;
     pullStartY.current = null;
-    if (triggered) {
-      setExhausted(false);
-      setRefreshing(true);
-      setItems([]);
-      const idx = Math.max(0, TOPIC_QUEUE.indexOf(activeTopic));
-      await loadTopic(idx, true);
-      setRefreshing(false);
-    }
     setPull(0);
-  }, [pull, loadTopic, activeTopic]);
+    if (!triggered) return;
+    setRefreshing(true);
+    await load(topicRef.current, 'silent');
+    setRefreshing(false);
+  }, [pull, load]);
 
-  // Tab-bar visibility runs every frame (cheap — stable callback, no rerenders).
-  // Infinite-scroll bottom check throttled to 200ms.
-  const lastScrollCheck = useRef(0);
-  const handleFeedScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
-    const el = e.currentTarget;
-    reportScroll(el.scrollTop);
-    if (loadingMore || exhausted) return;
-    const now = Date.now();
-    if (now - lastScrollCheck.current < 200) return;
-    lastScrollCheck.current = now;
-    const remaining = el.scrollHeight - (el.scrollTop + el.clientHeight);
-    if (remaining < el.clientHeight * 3) {
-      // Stay within the user's selected topic — no auto-cycle into others.
-      loadTopic(topicCursor, false);
-    }
-  }, [reportScroll, loadingMore, exhausted, topicCursor, loadTopic]);
+  const cards = useMemo(
+    () => (entry?.cards ?? []).filter(c => activeSources[c.primary.sources?.[0]?.name ?? ''] !== false),
+    [entry, activeSources],
+  );
+  const tabMeta = AI_TABS.find(t => t.topic === topic) ?? AI_TABS[1];
 
   return (
-    <div style={{
-      height: '100%', position: 'relative',
-      background: 'radial-gradient(at 0% 0%, #1a1a2e44 0%, transparent 50%), #050507',
-      color: '#fff',
-      overflow: 'hidden',
-    }}>
-      {/* Header — pill is now a dropdown for topic filtering */}
-      <div style={{
-        position: 'absolute', top: 0, left: 0, right: 0, zIndex: 10,
-        padding: 'max(14px, calc(env(safe-area-inset-top, 0px) + 8px)) 16px 14px',
-        background: 'linear-gradient(180deg, rgba(5,5,7,0.85) 0%, transparent 100%)',
-        display: 'flex', alignItems: 'center', justifyContent: 'flex-start', gap: 10,
-        paddingRight: 76, /* leave room for the per-card counter at top-right */
-      }}>
-        <TopicPill
-          current={activeTopic}
-          onChange={(t) => {
-            setActiveTopic(t);
-            setItems([]);
-            const idx = TOPIC_QUEUE.indexOf(t) >= 0 ? TOPIC_QUEUE.indexOf(t) : 0;
-            setTopicCursor(idx);
-            setExhausted(false);
-            loadTopic(idx, true);
-          }}
-        />
+    <div style={{ height: '100%', display: 'flex', flexDirection: 'column', background: '#050507', color: '#fff', overflow: 'hidden' }}>
+      {/* Header: title + the main feed's tabs */}
+      <div style={{ flexShrink: 0, paddingTop: 'calc(env(safe-area-inset-top, 0px) + 12px)', background: '#050507' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '0 16px', marginBottom: 10 }}>
+          <SparkleIcon color={VIOLET} size={18} />
+          <div style={{ fontSize: 24, fontWeight: 800, letterSpacing: -0.3 }}>AI Feed</div>
+        </div>
+        <div style={{ display: 'flex', gap: 8, overflowX: 'auto', padding: '0 16px 10px', scrollbarWidth: 'none', WebkitOverflowScrolling: 'touch' }}>
+          {tabs.map(t => {
+            const on = t.topic === topic;
+            return (
+              <button
+                key={t.topic}
+                onClick={() => pickTopic(t.topic)}
+                style={{
+                  flexShrink: 0, cursor: 'pointer',
+                  padding: '7px 14px', borderRadius: 20,
+                  background: on ? '#fff' : 'rgba(255,255,255,0.06)',
+                  border: on ? '1px solid transparent' : '1px solid rgba(255,255,255,0.12)',
+                  color: on ? '#000' : 'rgba(255,255,255,0.6)',
+                  fontSize: 13, fontWeight: 700, letterSpacing: 0.2,
+                  fontFamily: 'inherit',
+                }}
+              >
+                {t.label}
+              </button>
+            );
+          })}
+        </div>
       </div>
 
-      {/* Pull-to-refresh indicator (renders during pull/refresh, fades out otherwise) */}
       {(pull > 0 || refreshing) && (
-        <div style={{
-          position: 'absolute', top: 'calc(env(safe-area-inset-top, 0px) + 64px)',
-          left: 0, right: 0, zIndex: 6,
-          display: 'flex', justifyContent: 'center',
-          pointerEvents: 'none',
-        }}>
+        <div style={{ display: 'flex', justifyContent: 'center', height: 28, alignItems: 'center', flexShrink: 0 }}>
           <div style={{
-            display: 'flex', alignItems: 'center', gap: 8,
-            padding: '8px 16px', borderRadius: 999,
-            background: 'rgba(20,20,28,0.75)',
-            border: '1px solid rgba(255,255,255,0.1)',
-            backdropFilter: 'blur(14px)', WebkitBackdropFilter: 'blur(14px)',
-            color: '#fff', fontSize: 11, fontWeight: 700, letterSpacing: 0.8,
-            transform: `scale(${Math.min(1, pull / PULL_THRESHOLD || 1)})`,
-          }}>
-            <div style={{
-              width: 14, height: 14, borderRadius: '50%',
-              border: '2px solid rgba(255,255,255,0.15)', borderTopColor: VIOLET,
-              animation: refreshing ? 'aifspin 0.8s linear infinite' : 'none',
-              transform: !refreshing ? `rotate(${(pull / PULL_THRESHOLD) * 360}deg)` : undefined,
-              transition: refreshing ? undefined : 'transform 0.05s linear',
-            }} />
-            {refreshing ? 'REFRESHING…' : pull >= PULL_THRESHOLD ? 'RELEASE TO REFRESH' : 'PULL TO REFRESH'}
-          </div>
+            width: 16, height: 16, borderRadius: '50%',
+            border: '2px solid rgba(255,255,255,0.15)', borderTopColor: tabMeta.color,
+            animation: refreshing ? 'aifspin 0.8s linear infinite' : 'none',
+            transform: !refreshing ? `rotate(${(pull / PULL_THRESHOLD) * 360}deg)` : undefined,
+          }} />
         </div>
       )}
 
-      {loading ? (
-        <CenteredLoading text="Loading breaking news…" />
-      ) : error ? (
+      {loading && cards.length === 0 ? (
+        <BigCardSkeleton />
+      ) : error && cards.length === 0 ? (
         <CenteredError text={error} />
-      ) : items.length === 0 ? (
-        <CenteredLoading text="No stories available." />
       ) : (
         <div
           ref={scrollRef}
-          onScroll={handleFeedScroll}
+          onScroll={e => reportScroll(e.currentTarget.scrollTop)}
           onTouchStart={onTouchStart}
           onTouchMove={onTouchMove}
           onTouchEnd={onTouchEnd}
           style={{
-            height: '100%', overflowY: 'auto',
-            scrollSnapType: 'y mandatory',
-            WebkitOverflowScrolling: 'touch', scrollbarWidth: 'none',
-            background: '#080808',
-            // Block Chrome's native pull-to-refresh from intercepting our gesture
-            overscrollBehaviorY: 'contain',
-            transform: `translateY(${pull}px)`,
-            transition: pullStartY.current == null ? 'transform 0.25s ease-out' : 'none',
-            willChange: 'transform',
+            flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden',
+            WebkitOverflowScrolling: 'touch', overscrollBehaviorY: 'contain',
+            padding: '4px 12px calc(env(safe-area-inset-bottom, 0px) + 110px)',
           }}
         >
-          {items.map((item, i) => (
-            <FullPreviewCard
-              key={item.primary.id}
-              item={item}
-              index={i}
-              total={items.length}
-              onOpen={() => { setOpenedItem(item); trackDeepDive(item.primary); }}
-            />
-          ))}
-          {loadingMore && (
-            <div style={{
-              height: '100%', minHeight: '100%',
-              scrollSnapAlign: 'start',
-              display: 'flex', alignItems: 'center', justifyContent: 'center',
-              flexDirection: 'column', gap: 12,
-              background: '#050507',
-            }}>
-              <div style={{
-                width: 28, height: 28, borderRadius: '50%',
-                border: '3px solid rgba(255,255,255,0.08)', borderTopColor: VIOLET,
-                animation: 'aifspin 0.8s linear infinite',
-              }} />
-              <div style={{ color: '#888', fontSize: 12, fontWeight: 600, letterSpacing: 0.4 }}>
-                Loading more stories…
+          <div style={{ maxWidth: 620, margin: '0 auto', display: 'flex', flexDirection: 'column', gap: 18 }}>
+            {cards.map(c => (
+              <BigCard
+                key={c.key}
+                card={c}
+                accent={AI_TABS.find(t => t.topic === c.category)?.color ?? tabMeta.color}
+                onOpen={() => { setOpenedItem(c); trackDeepDive(c.primary); }}
+              />
+            ))}
+            {cards.length === 0 ? (
+              <div style={{ color: '#777', fontSize: 14, textAlign: 'center', padding: '80px 20px' }}>
+                No stories here right now. Pull down to refresh.
               </div>
-            </div>
-          )}
-          {exhausted && (
-            <div style={{
-              height: '100%', minHeight: '100%',
-              scrollSnapAlign: 'start',
-              display: 'flex', alignItems: 'center', justifyContent: 'center',
-              flexDirection: 'column', gap: 8, padding: 24, textAlign: 'center',
-              background: '#050507',
-            }}>
-              <div className="aif-celebrate" style={{ fontSize: 38 }}>🎉</div>
-              <div style={{ color: '#fff', fontSize: 15, fontWeight: 700 }}>You're all caught up</div>
-              <div style={{ color: '#666', fontSize: 12 }}>Swipe back to revisit any story.</div>
-            </div>
-          )}
+            ) : (
+              <div style={{ color: '#555', fontSize: 12, textAlign: 'center', padding: '12px 0 4px' }}>You're all caught up</div>
+            )}
+          </div>
         </div>
       )}
 
-      {/* Full-screen deep dive overlay */}
       {openedItem && (
         <DeepDiveOverlay
           key={openedItem.primary.id}
@@ -664,243 +633,128 @@ export default function AIFeedScreen() {
       )}
 
       <style>{`
-        @keyframes aifTextBounce { 0% { transform: translateY(24px); opacity: 0; } 60% { transform: translateY(-4px); opacity: 1; } 100% { transform: translateY(0); opacity: 1; } }
-        .aif-text-bounce { animation: aifTextBounce 0.55s cubic-bezier(0.34, 1.56, 0.64, 1) both; }
-        /* Tap feedback — dim + tiny scale on press. CSS-only so no React rerenders.
-           Skip off-screen card paint with content-visibility. */
-        .aif-card { transition: filter 0.18s ease, transform 0.18s cubic-bezier(0.4, 0, 0.2, 1); content-visibility: auto; contain-intrinsic-size: calc(var(--app-h, 100dvh) - 80px); }
-        .aif-card:active { filter: brightness(0.88); transform: scale(0.992); }
-        @keyframes aifCelebrate { 0% { transform: scale(0.5) rotate(-20deg); opacity: 0; } 60% { transform: scale(1.25) rotate(8deg); opacity: 1; } 100% { transform: scale(1) rotate(0deg); opacity: 1; } }
-        .aif-celebrate { animation: aifCelebrate 0.7s cubic-bezier(0.34, 1.56, 0.64, 1) both; }
-        @keyframes aifCounterPop { 0% { transform: scale(0.85); opacity: 0; } 60% { transform: scale(1.12); opacity: 1; } 100% { transform: scale(1); opacity: 1; } }
-        .aif-counter-pop { animation: aifCounterPop 0.4s cubic-bezier(0.34, 1.56, 0.64, 1); }
-        @keyframes aifPulse { 0%, 100% { opacity: 0.4; } 50% { opacity: 1; } }
-        .aif-pulse { animation: aifPulse 1.8s ease-in-out infinite; }
+        @keyframes aifspin { to { transform: rotate(360deg); } }
+        @keyframes aifPulse { 0%, 100% { opacity: 0.4; } 50% { opacity: 0.9; } }
+        .aif-pulse { animation: aifPulse 1.4s ease-in-out infinite; }
+        .aif-bigcard { transition: filter 0.18s ease, transform 0.18s ease; content-visibility: auto; contain-intrinsic-size: 600px; }
+        .aif-bigcard:active { filter: brightness(0.9); transform: scale(0.995); }
       `}</style>
     </div>
   );
 }
 
-// ── Full-bleed image card — one per swipe, whole card tappable ──────────────
-
-function FullPreviewCard({ item, index, total, onOpen }: {
-  item: FeedItem; index: number; total: number; onOpen: () => void;
+// ── Big card: picture, headline, AI points ─────────────────────────────────
+const BigCard = React.memo(function BigCard({ card, accent, onOpen }: {
+  card: AiCard; accent: string; onOpen: () => void;
 }) {
-  const story = item.primary;
-  const dominant = useMemo(() => getArticleColor(story.id || story.headline), [story.id, story.headline]);
-  const accent = useMemo(() => lighten(dominant, 0.55), [dominant]);
-  const sourceName = story.sources?.[0]?.name ?? 'Unknown';
-  const { deepDiveDepth } = useSettings();
-  const hasCachedDeepDive = !!readCache(story.id, deepDiveDepth);
-  const [aiBullets, setAiBullets] = useState<string[] | null>(() => {
-    const warm = preWarmData.get(story.id);
-    if (warm?.tldr?.length) return warm.tldr.slice(0, 4);
-    const cached = readCache(story.id, deepDiveDepth);
-    if (cached?.tldr?.length) return cached.tldr.slice(0, 4);
-    return null;
-  });
-  const [quote, setQuote] = useState<{ text: string; by: string } | null>(() => {
-    const warm = preWarmData.get(story.id);
-    if (warm?.quote?.text) return warm.quote;
-    const cached = readCache(story.id, deepDiveDepth);
-    if (cached?.quote?.text) return cached.quote ?? null;
-    return null;
-  });
-
-  useEffect(() => {
-    if (aiBullets) return;
-    return onPreWarmUpdate(() => {
-      const warm = preWarmData.get(story.id);
-      if (warm?.tldr?.length) {
-        setAiBullets(warm.tldr.slice(0, 4));
-        if (warm.quote?.text) setQuote(warm.quote);
-      }
-    });
-  }, [story.id, aiBullets]);
-
-  // Track touch displacement so a vertical swipe doesn't fire a tap.
-  const touchRef = useRef<{ x: number; y: number; moved: boolean } | null>(null);
-  const handleTouchStart = useCallback((e: React.TouchEvent) => {
-    const t = e.touches[0];
-    touchRef.current = { x: t.clientX, y: t.clientY, moved: false };
-  }, []);
-  const handleTouchMove = useCallback((e: React.TouchEvent) => {
-    if (!touchRef.current) return;
-    const t = e.touches[0];
-    const dx = Math.abs(t.clientX - touchRef.current.x);
-    const dy = Math.abs(t.clientY - touchRef.current.y);
-    if (dx > 10 || dy > 10) touchRef.current.moved = true;
-  }, []);
-  const handleClick = useCallback((e: React.MouseEvent) => {
-    if (touchRef.current?.moved) {
-      e.preventDefault();
-      e.stopPropagation();
-      touchRef.current = null;
-      return;
-    }
-    try { navigator.vibrate?.(10); } catch {}
-    onOpen();
-  }, [onOpen]);
-
+  const story = card.primary;
+  const [imgFailed, setImgFailed] = useState(false);
+  const lead = card.sources[0]?.name ?? story.sources?.[0]?.name ?? '';
+  const more = Math.max(0, card.sources.length - 1);
+  const url = story.sources?.[0]?.url ?? '';
+  const headline = decodeEntities(story.headline ?? '');
+  const kicker = card.kicker && card.kicker.toLowerCase() !== lead.toLowerCase() ? card.kicker : '';
+  const pointColor = lighten(accent, 0.25);
   return (
     <div
-      onClick={handleClick}
-      onTouchStart={handleTouchStart}
-      onTouchMove={handleTouchMove}
-      className="aif-card"
+      className="aif-bigcard"
+      role="button"
+      onClick={onOpen}
       style={{
-        height: 'calc(var(--app-h, 100dvh) - 80px)', minHeight: 'calc(var(--app-h, 100dvh) - 80px)',
-        scrollSnapAlign: 'start', scrollSnapStop: 'always',
-        position: 'relative',
-        overflow: 'hidden',
-        borderRadius: 20,
-        // Vibrant card body — image bleeds into solid dominant at 44%, then the
-        // colour deepens toward the bottom (main-feed card treatment).
-        background: `linear-gradient(180deg, ${dominant} 44%, ${darken(dominant, 0.45)} 78%, ${darken(dominant, 0.7)} 100%)`,
-        cursor: 'pointer',
-        userSelect: 'none',
-        WebkitTapHighlightColor: 'transparent',
-        display: 'flex', flexDirection: 'column',
+        borderRadius: 22, overflow: 'hidden', cursor: 'pointer',
+        background: '#101017', border: '1px solid rgba(255,255,255,0.09)',
       }}
     >
-      {/* Image block on TOP (main-feed card style) — natural cover crop at a
-          fixed height instead of stretching full-bleed behind the text. The
-          bottom of the image bleeds into the card colour like feed cards. */}
-      <div style={{ position: 'relative', height: '44%', flexShrink: 0 }}>
+      <div style={{ position: 'relative', width: '100%', aspectRatio: '5 / 3', maxHeight: 340, background: '#0b0b12' }}>
         <img
-          src={story.imageUrl || FALLBACK_IMG}
+          src={story.imageUrl && !imgFailed ? story.imageUrl : FALLBACK_IMG}
           alt=""
-          loading={index < 2 ? 'eager' : 'lazy'}
+          loading="lazy"
           decoding="async"
-          style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+          referrerPolicy="no-referrer"
+          onError={() => setImgFailed(true)}
+          style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover' }}
         />
-        {!story.imageUrl && (
-          <div style={{
-            position: 'absolute', inset: 0,
-            background: `linear-gradient(135deg, ${dominant}33 0%, transparent 45%, ${accent}1f 100%)`,
-          }} />
-        )}
-        {/* Top scrim for counter/badge legibility */}
-        <div style={{
-          position: 'absolute', top: 0, left: 0, right: 0, height: '45%',
-          background: 'linear-gradient(180deg, rgba(0,0,0,0.32) 0%, transparent 100%)',
-          pointerEvents: 'none',
-        }} />
-        {/* Bleed: image fades into the story's dominant colour — same vibrant
-            treatment as main-feed cards (transparent → 55 → CC → solid). */}
-        <div style={{
-          position: 'absolute', left: 0, right: 0, bottom: -1, height: '65%',
-          background: `linear-gradient(180deg, transparent 0%, ${dominant}55 35%, ${dominant}CC 72%, ${dominant} 100%)`,
-          pointerEvents: 'none',
-        }} />
-      </div>
-
-      {/* Counter pill — solid rgba so we skip backdrop-filter cost while scrolling */}
-      <div key={`counter-${index}`} className="aif-counter-pop" style={{
-        position: 'absolute', top: 'max(14px, calc(env(safe-area-inset-top, 0px) + 10px))', right: 14, zIndex: 5,
-        padding: '5px 10px', borderRadius: 999,
-        background: 'rgba(15,15,20,0.78)',
-        border: '1px solid rgba(255,255,255,0.12)',
-        color: '#fff', fontSize: 10, fontWeight: 700, letterSpacing: 0.6,
-      }}>
-        {index + 1} / {total}
-      </div>
-
-      {/* Cached badge — top-left if deep dive ready */}
-      {hasCachedDeepDive && (
-        <div style={{
-          position: 'absolute', top: 'max(14px, calc(env(safe-area-inset-top, 0px) + 10px))', left: 14, zIndex: 5,
-          display: 'inline-flex', alignItems: 'center', gap: 5,
-          padding: '5px 10px', borderRadius: 999,
-          background: 'rgba(20,50,30,0.78)',
-          border: '1px solid rgba(34,197,94,0.4)',
-          color: '#86efac', fontSize: 9, fontWeight: 800, letterSpacing: 1.2,
-        }}>
-          <SparkleIcon color="#86efac" size={9} /> READY
-        </div>
-      )}
-
-      {/* Text — flows below the image like a main-feed card */}
-      <div className="aif-text-bounce" style={{
-        flex: 1, minHeight: 0,
-        padding: '4px 22px 44px',
-        display: 'flex', flexDirection: 'column', gap: 12,
-        zIndex: 2, overflow: 'hidden',
-      }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, color: 'rgba(255,255,255,0.55)', fontSize: 11, fontWeight: 800, letterSpacing: 1.4 }}>
-          <span>{timeAgo(story.publishedAt)}</span>
-          <span style={{ opacity: 0.5 }}>·</span>
-          <span>{sourceName}</span>
-        </div>
-
-        {(() => {
-          // Adaptive type (parity with Android): short content leaves dead
-          // space at card height, so scale fonts UP as content shrinks. Caps
-          // keep long content at base sizes — no overflow.
-          const hLen = story.headline?.length ?? 0;
-          const headlineSize = hLen <= 50 ? 36 : hLen <= 80 ? 34 : hLen <= 110 ? 32 : 31;
-          // Single ~20-word summary line instead of a 3-bullet list — reuses
-          // the already-fetched tldr[0] (no extra API call) rather than a
-          // fresh 20-word-targeted generation.
-          const shortSummary = aiBullets?.length ? truncateWords(aiBullets[0], 20) : '';
-          return (
-            <>
-        <h2 style={{
-          margin: 0, color: '#fff', fontSize: headlineSize, fontWeight: 800,
-          lineHeight: 1.2, letterSpacing: -0.5,
-          textShadow: '0 4px 24px rgba(0,0,0,0.7)',
-        }}>{story.headline}</h2>
-
-        {shortSummary ? (
-          <div style={{
-            background: 'rgba(0,0,0,0.45)',
-            borderRadius: 12,
-            padding: '10px 12px',
-            border: '1px solid rgba(255,255,255,0.09)',
-            display: 'flex', flexDirection: 'column', gap: 6,
-          }}>
-            <p style={{
-              margin: 0, color: '#eeeeee', fontSize: 17, lineHeight: 1.5,
-              textShadow: '0 2px 12px rgba(0,0,0,0.55)',
-            }}><FactText text={shortSummary} color={accent} /></p>
-            {quote && (
-              <div style={{
-                marginTop: 4, paddingLeft: 10, borderLeft: `2px solid ${VIOLET}`,
-              }}>
-                <p style={{
-                  margin: 0, color: '#d0d0d0', fontSize: 14.5, lineHeight: 1.5,
-                  fontStyle: 'italic', textShadow: '0 2px 12px rgba(0,0,0,0.55)',
-                }}>"{quote.text}"</p>
-                <p style={{
-                  margin: '2px 0 0', color: VIOLET, fontSize: 12, fontWeight: 700,
-                }}>— {quote.by}</p>
-              </div>
-            )}
-          </div>
-        ) : (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            {story.summary && story.summary.toLowerCase().trim() !== story.headline.toLowerCase().trim() && (
-              <p style={{
-                margin: 0, color: '#d0d0d0', fontSize: 14, lineHeight: 1.55,
-                textShadow: '0 2px 12px rgba(0,0,0,0.55)',
-              }}>{story.summary}</p>
-            )}
+        <div style={{ position: 'absolute', inset: 0, background: 'linear-gradient(180deg, transparent 50%, rgba(0,0,0,0.75) 100%)' }} />
+        <div style={{ position: 'absolute', left: 12, right: 12, bottom: 10, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+          {kicker ? (
             <div style={{
-              display: 'flex', alignItems: 'center', gap: 8, marginTop: 2,
-              padding: '8px 12px', borderRadius: 10,
-              background: 'rgba(185,148,255,0.06)',
-              border: '1px solid rgba(185,148,255,0.12)',
-            }}>
-              <span className="aif-pulse" style={{ color: VIOLET, fontSize: 13 }}>✦</span>
-              <span style={{ color: 'rgba(255,255,255,0.45)', fontSize: 11, fontWeight: 600 }}>Generating AI insights…</span>
+              background: accent, color: '#000', fontSize: 11, fontWeight: 800, letterSpacing: 0.6,
+              padding: '4px 9px', borderRadius: 8, minWidth: 0,
+              overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+            }}>{kicker.toUpperCase()}</div>
+          ) : <div />}
+          <div style={{ color: 'rgba(255,255,255,0.85)', fontSize: 12, fontWeight: 600, flexShrink: 0 }}>{agoShort(card.newestAt)}</div>
+        </div>
+      </div>
+
+      <div style={{ padding: '14px 16px 14px' }}>
+        <div style={{ fontSize: 21, lineHeight: 1.32, fontWeight: 800, letterSpacing: -0.2, color: '#fff' }}>{headline}</div>
+        <div style={{ color: 'rgba(255,255,255,0.5)', fontSize: 12.5, fontWeight: 600, marginTop: 6, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+          {lead}{more > 0 ? `  ·  +${more} ${more === 1 ? 'outlet' : 'outlets'}` : ''}
+        </div>
+
+        {card.points ? (
+          <div style={{ marginTop: 12, display: 'flex', flexDirection: 'column', gap: 10 }}>
+            {card.points.map((p, i) => (
+              <div key={i} style={{ display: 'flex', gap: 10 }}>
+                <div style={{ width: 6, height: 6, borderRadius: 3, background: accent, marginTop: 8, flexShrink: 0 }} />
+                <div style={{ flex: 1, color: 'rgba(255,255,255,0.86)', fontSize: 15, lineHeight: 1.47 }}>
+                  <FactText text={p} color={pointColor} />
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : card.summary ? (
+          <div style={{
+            marginTop: 12, color: 'rgba(255,255,255,0.62)', fontSize: 15, lineHeight: 1.47,
+            display: '-webkit-box', WebkitLineClamp: 4, WebkitBoxOrient: 'vertical', overflow: 'hidden',
+          }}>{card.summary}</div>
+        ) : null}
+
+        <div style={{ display: 'flex', gap: 8, marginTop: 16, flexWrap: 'wrap' }}>
+          <div style={{
+            display: 'flex', alignItems: 'center', gap: 6, padding: '7px 12px', borderRadius: 16,
+            border: `1px solid ${accent}66`, color: accent, fontSize: 12.5, fontWeight: 700,
+          }}>
+            <SparkleIcon color={accent} size={13} /> Deep dive
+          </div>
+          {url && (
+            <a
+              href={url}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={e => e.stopPropagation()}
+              style={{
+                display: 'flex', alignItems: 'center', gap: 6, padding: '7px 12px', borderRadius: 16,
+                border: '1px solid rgba(255,255,255,0.14)', color: 'rgba(255,255,255,0.75)',
+                fontSize: 12.5, fontWeight: 700, textDecoration: 'none',
+              }}
+            >
+              Read at {lead || 'source'} ↗
+            </a>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+});
+
+function BigCardSkeleton() {
+  return (
+    <div style={{ padding: '4px 12px', overflow: 'hidden' }}>
+      <div style={{ maxWidth: 620, margin: '0 auto', display: 'flex', flexDirection: 'column', gap: 18 }}>
+        {[0, 1].map(i => (
+          <div key={i} className="aif-pulse" style={{ borderRadius: 22, overflow: 'hidden', background: '#101017', border: '1px solid rgba(255,255,255,0.06)' }}>
+            <div style={{ aspectRatio: '5 / 3', maxHeight: 340, background: '#15151d' }} />
+            <div style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <div style={{ height: 20, width: '90%', borderRadius: 6, background: '#1c1c26' }} />
+              <div style={{ height: 20, width: '60%', borderRadius: 6, background: '#1c1c26' }} />
+              {[0, 1, 2].map(j => <div key={j} style={{ height: 14, width: '95%', borderRadius: 5, background: '#17171f' }} />)}
             </div>
           </div>
-        )}
-            </>
-          );
-        })()}
+        ))}
       </div>
-
     </div>
   );
 }
