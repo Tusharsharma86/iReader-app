@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Story } from '../types';
 import { useTabBarActions } from '../contexts/TabBarContext';
 import { useSettings } from '../contexts/SettingsContext';
@@ -410,15 +410,11 @@ export default function AIFeedScreen() {
   const [itemHistory, setItemHistory] = useState<FeedItem[]>([]);
   const scrollRef = useRef<HTMLDivElement>(null);
   const { navigate } = useRouter();
-  // Opening an article unmounts this screen; come back to the same spot.
-  useEffect(() => {
-    const el = scrollRef.current;
-    if (el && savedScroll.topic === topicRef.current && savedScroll.top > 0) el.scrollTop = savedScroll.top;
-  }, []);
+  // Reading spot per tab: leaving the AI Feed (an article, another screen)
+  // unmounts it, so put the list back where it was once its cards are in.
+  const pendingTop = useRef<number | null>(null);
   const openArticle = useCallback((c: AiCard) => {
     const s = c.primary;
-    savedScroll.topic = topicRef.current;
-    savedScroll.top = scrollRef.current?.scrollTop ?? 0;
     trackArticleOpen(s);
     navigate({
       name: 'Article',
@@ -447,7 +443,7 @@ export default function AIFeedScreen() {
 
   // AI Feed tab tapped while open → back to the top.
   useEffect(() => {
-    const handler = () => scrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+    const handler = () => { webScroll[topicRef.current] = 0; scrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' }); };
     window.addEventListener('aifeed-scroll-top', handler);
     return () => window.removeEventListener('aifeed-scroll-top', handler);
   }, []);
@@ -486,7 +482,8 @@ export default function AIFeedScreen() {
     setEntry(cached);
     setError(null);
     setLoading(!cached);
-    scrollRef.current?.scrollTo({ top: 0 });
+    pendingTop.current = webScroll[t] ?? 0;
+    if (scrollRef.current) scrollRef.current.scrollTop = pendingTop.current;
     if (!cached) load(t, 'initial');
     else if (Date.now() - cached.at > 5 * 60_000) load(t, 'silent');
     else scheduleRetry(t, cached.cards);
@@ -518,7 +515,7 @@ export default function AIFeedScreen() {
   }, [load]);
 
   const pickTopic = useCallback((t: AiTopic) => {
-    if (t === topicRef.current) { scrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' }); return; }
+    if (t === topicRef.current) { webScroll[t] = 0; scrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' }); return; }
     try { localStorage.setItem(AI_TAB_KEY, t); } catch {}
     showTopic(t);
   }, [showTopic]);
@@ -558,6 +555,20 @@ export default function AIFeedScreen() {
     () => (entry?.cards ?? []).filter(c => activeSources[c.primary.sources?.[0]?.name ?? ''] !== false),
     [entry, activeSources],
   );
+
+  // Apply a pending spot once the list is tall enough for it.
+  useLayoutEffect(() => {
+    const want = pendingTop.current;
+    const el = scrollRef.current;
+    if (want === null || !el) return;
+    if (want === 0 || el.scrollHeight - el.clientHeight >= want) {
+      el.scrollTop = want;
+      pendingTop.current = null;
+    } else if (!loading) {
+      el.scrollTop = want; // as far as it goes
+      pendingTop.current = null;
+    }
+  });
   const tabMeta = AI_TABS.find(t => t.topic === topic) ?? AI_TABS[1];
 
   return (
@@ -610,7 +621,11 @@ export default function AIFeedScreen() {
       ) : (
         <div
           ref={scrollRef}
-          onScroll={e => reportScroll(e.currentTarget.scrollTop)}
+          onScroll={e => {
+            const top = e.currentTarget.scrollTop;
+            if (pendingTop.current === null) webScroll[topicRef.current] = top;
+            reportScroll(top);
+          }}
           onTouchStart={onTouchStart}
           onTouchMove={onTouchMove}
           onTouchEnd={onTouchEnd}
@@ -673,7 +688,7 @@ export default function AIFeedScreen() {
   );
 }
 
-const savedScroll = { topic: '' as string, top: 0 };
+const webScroll: Record<string, number> = {};
 
 // ── Big card: picture, headline, AI points ─────────────────────────────────
 const BigCard = React.memo(function BigCard({ card, accent, onOpen, onDeepDive }: {
