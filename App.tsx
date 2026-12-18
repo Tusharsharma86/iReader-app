@@ -16,6 +16,7 @@ import ExploreScreen from './screens/ExploreScreen';
 import SavedScreen from './screens/SavedScreen';
 import FeedScreen from './app/index';
 import AIFeedScreen from './screens/AIFeedScreen';
+import { prefetchAllAiTabs } from './utils/aiFeedStore';
 import SettingsScreen from './screens/SettingsScreen';
 import TopicsScreen from './screens/TopicsScreen';
 import SourcesScreen from './screens/SourcesScreen';
@@ -420,6 +421,10 @@ export default function App() {
       .then(() => registerForPush())
       .catch(() => {});
 
+    // AI Feed: load every tab (cards + AI points) in the background shortly
+    // after launch, so the tab opens on ready cards.
+    const aiPrefetch = setTimeout(prefetchAllAiTabs, 4000);
+
     // Wire push-tap → open article. Handles both cold start (app launched by
     // tap) and warm (app already running). Dynamic require so Expo Go is safe.
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -513,7 +518,7 @@ export default function App() {
     const linkSub = Linking.addEventListener('url', ({ url }) => handleWidgetUrl(url));
     Linking.getInitialURL().then((url) => { if (url) setTimeout(() => handleWidgetUrl(url), 400); }).catch(() => {});
 
-    return () => { try { sub?.remove?.(); } catch {} try { recvSub?.remove?.(); } catch {} try { linkSub?.remove?.(); } catch {} };
+    return () => { clearTimeout(aiPrefetch); try { sub?.remove?.(); } catch {} try { recvSub?.remove?.(); } catch {} try { linkSub?.remove?.(); } catch {} };
   }, []);
 
   if (!navReady) return null;
