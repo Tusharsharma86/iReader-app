@@ -36,6 +36,7 @@ import { importanceDecayScore, importanceDecay, storyBreadth } from '../utils/im
 import { FALLBACK_IMG } from '../utils/fallback';
 import { darken, lighten, getArticleColor } from '../utils/colors';
 import { isBlockedHeadline } from '../utils/contentFilters';
+import { AI_TABS, type AiCard, type AiTopic, getAiCards, missingPointsTop, prefetchAllAiTabs, refreshAiTab, restoreAiFeed, subscribeAiFeed } from '../utils/aiFeedStore';
 
 const FEED_API_BASE = 'https://ireader.onrender.com/api/news/feed';
 const DD_PREWARM_ENABLED: boolean = false;
@@ -310,119 +311,146 @@ function buildSyntheticFallbackRN(_stories: Story[], lead: Story): DeepDiveData 
 }
 
 // ── Main Screen ─────────────────────────────────────────────────────────────
+// Big cards, each with its picture and up to 5 AI points prepared on the
+// server ahead of time (utils/aiFeedStore). Same tabs as the main feed. Every
+// tab is prefetched at app start and kept on disk, so the feed opens on ready
+// cards. A card the server has not finished yet shows its summary instead of
+// a spinner. Tap a card for the full Deep Dive.
+const AI_TAB_KEY = '@aifeed_tab_v1';
+
+function agoShort(iso: string): string {
+  const t = Date.parse(iso);
+  if (!Number.isFinite(t)) return '';
+  const mins = Math.max(0, Math.round((Date.now() - t) / 60000));
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.round(mins / 60);
+  if (hrs < 24) return `${hrs}h ago`;
+  return `${Math.round(hrs / 24)}d ago`;
+}
+
 export default function AIFeedScreen() {
-  const { width: hookScreenW, height: hookScreenH } = useWindowDimensions();
-  // onLayout is the only reliable resize signal on Samsung foldables — the
-  // useWindowDimensions hook can miss or lag the fold/unfold transition (same
-  // finding behind the main feed's onLayout-based useLayout()). Falls back to
-  // the hook's value until the root container's first real layout pass.
-  const [measuredSize, setMeasuredSize] = useState<{ width: number; height: number } | null>(null);
-  const onRootLayout = useCallback((e: { nativeEvent: { layout: { width: number; height: number } } }) => {
-    const { width, height } = e.nativeEvent.layout;
-    if (width > 0 && height > 0) setMeasuredSize({ width, height });
-  }, []);
-  const screenW = measuredSize?.width ?? hookScreenW;
-  const screenH = measuredSize?.height ?? hookScreenH;
-  // Header is position:'absolute' so the FlatList fills full screenH.
-  // CARD_H < screenH by PEEK so the next card's top PEEK px are visible.
-  const PEEK = 72;
-  const CARD_H = screenH - PEEK;
   const insets = useSafeAreaInsets();
-  const [items, setItems] = useState<FeedItem[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [loadingMore, setLoadingMore] = useState(false);
+  const { width: hookW } = useWindowDimensions();
+  // onLayout is the only reliable resize signal on Samsung foldables.
+  const [measuredW, setMeasuredW] = useState<number | null>(null);
+  const onRootLayout = useCallback((e: { nativeEvent: { layout: { width: number } } }) => {
+    const w = e.nativeEvent.layout.width;
+    if (w > 0) setMeasuredW(w);
+  }, []);
+  const screenW = measuredW ?? hookW;
+  // Wide screens (unfolded): one centred column, not a stretched card.
+  const cardW = Math.min(screenW - 24, 620);
+
+  const { hiddenTopics } = useSettings();
+  const { activeSources } = useSource();
+  const tabs = useMemo(
+    () => AI_TABS.filter(t => t.topic === 'myspace' || !hiddenTopics.includes(t.topic)),
+    [hiddenTopics],
+  );
+  const [topic, setTopicState] = useState<AiTopic>('breaking');
+  const topicRef = useRef<AiTopic>('breaking');
+  topicRef.current = topic;
+  const [entry, setEntry] = useState(() => getAiCards('breaking'));
+  const [loading, setLoading] = useState(!getAiCards('breaking'));
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [openedItem, setOpenedItemState] = useState<FeedItem | null>(null);
   const [itemHistory, setItemHistory] = useState<FeedItem[]>([]);
-  // Tracks whether openedItem came from mount restoration (fold/unfold) — used
-  // to suppress the Modal slide-in animation in that case so it doesn't look
-  // like a fresh open. Cleared as soon as user interacts.
-  const [openedRestored, setOpenedRestored] = useState(false);
-  const flatListRef = useRef<FlatList<FeedItem> | null>(null);
-  const { deepDiveDepth: prewarmDepth } = useSettings();
+  const listRef = useRef<FlatList<AiCard> | null>(null);
+  const retryRef = useRef<{ topic: AiTopic | null; tries: number; timer: ReturnType<typeof setTimeout> | null }>({ topic: null, tries: 0, timer: null });
 
-  // Pre-warm deep dives for the top 10 cards of EVERY category, round-robin
-  // (#1 of each category, then #2 of each…) so every category's top cards are
-  // hot within the first minutes. Server caches by url+depth for 7 days and
-  // coalesces concurrent generations, so this is shared across users/sessions.
-  const ddPrewarmedRef = useRef<Set<string>>(new Set());
+  const setOpenedItem = useCallback((item: FeedItem | null) => {
+    setOpenedItemState(item);
+    if (!item) { setItemHistory([]); return; }
+    const a = item.primary;
+    trackAiUsage('deepDive').catch(() => {});
+    trackArticleRead(a.sources?.[0]?.name ?? '', (a as { category?: string }).category).catch(() => {});
+    trackDeepDive(a);
+  }, []);
+
+  // Points the server is still preparing: look again shortly (twice at most).
+  const scheduleRetry = useCallback((t: AiTopic, cards: AiCard[]) => {
+    const st = retryRef.current;
+    if (st.topic !== t) { if (st.timer) clearTimeout(st.timer); st.timer = null; st.topic = t; st.tries = 0; }
+    if (st.timer || st.tries >= 2 || missingPointsTop(cards) < 3) return;
+    st.tries += 1;
+    st.timer = setTimeout(() => {
+      st.timer = null;
+      if (topicRef.current !== t) return;
+      refreshAiTab(t).catch(() => {});
+    }, 45_000);
+  }, []);
+  useEffect(() => () => { if (retryRef.current.timer) clearTimeout(retryRef.current.timer); }, []);
+
+  const load = useCallback(async (t: AiTopic, mode: 'initial' | 'refresh' | 'silent') => {
+    if (mode === 'initial') setLoading(true);
+    if (mode === 'refresh') setRefreshing(true);
+    try {
+      const cards = await refreshAiTab(t);
+      if (topicRef.current === t) { setEntry(getAiCards(t)); setError(null); }
+      scheduleRetry(t, cards);
+    } catch (e) {
+      if (topicRef.current === t && !getAiCards(t)) setError(String(e instanceof Error ? e.message : e));
+    } finally {
+      if (mode === 'initial') setLoading(false);
+      if (mode === 'refresh') setRefreshing(false);
+    }
+  }, [scheduleRetry]);
+
+  const showTopic = useCallback((t: AiTopic, scrollTop: boolean) => {
+    topicRef.current = t;
+    setTopicState(t);
+    const cached = getAiCards(t);
+    setEntry(cached);
+    setError(null);
+    setLoading(!cached);
+    if (scrollTop) listRef.current?.scrollToOffset({ offset: 0, animated: false });
+    if (!cached) load(t, 'initial');
+    else if (Date.now() - cached.at > 5 * 60_000) load(t, 'silent');
+    else scheduleRetry(t, cached.cards);
+  }, [load, scheduleRetry]);
+
+  // Mount: restore disk cache, start the all-tab prefetch, open the last tab.
   useEffect(() => {
-    void ddPrewarmedRef;
-    // DISABLED: prewarming up to 60 deep dives per session burned the free-tier
-    // AI quota (Gemini 1500/day) and starved live taps into 502s. On-demand +
-    // 7-day server cache is fast enough.
-    if (!DD_PREWARM_ENABLED) return;
-    let cancelled = false;
-    const warmStory = async (s: Story) => {
-      const body = JSON.stringify({
-        url: s.sources?.[0]?.url ?? '',
-        headline: s.headline,
-        paragraphs: [s.headline + '. ' + (s.summary ?? s.headline)],
-        sourceUrls: [s.sources?.[0]?.url].filter(Boolean) as string[],
-        depth: prewarmDepth,
-        publishedAt: s.publishedAt,
-      });
+    let alive = true;
+    (async () => {
+      await restoreAiFeed();
+      let saved: AiTopic = 'breaking';
       try {
-        const r = await fetch(DEEPDIVE_API, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
-        // Each story only gets ONE warm attempt this session (ddPrewarmedRef
-        // marks it done before calling this) — a cold-start 502/503 with no
-        // retry meant that story silently never got pre-warmed at all.
-        if (!r.ok && (r.status === 502 || r.status === 503)) {
-          await new Promise(res => setTimeout(res, 8000));
-          await fetch(DEEPDIVE_API, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
-        }
-      } catch { /* best-effort warm */ }
-    };
-    const timer = setTimeout(async () => {
-      const perTopic: Story[][] = [];
-      for (const topic of TOPIC_QUEUE) {
-        if (cancelled) return;
-        // This fetch decides WHAT gets pre-warmed — unlike the deepdive calls
-        // below (best-effort, fine to drop), a cold-start 502/503 here used
-        // to silently empty out the whole topic for the rest of the session
-        // (this loop only ever runs once, on mount, with no retry at all).
-        // One retry after a short wait covers a typical cold start.
-        let r: Response | null = null;
-        try {
-          r = await fetch(`${FEED_API_BASE}?topic=${topic}`);
-          if (!r.ok && (r.status === 502 || r.status === 503)) {
-            await new Promise(res => setTimeout(res, 8000));
-            if (cancelled) return;
-            r = await fetch(`${FEED_API_BASE}?topic=${topic}`);
-          }
-        } catch { /* r stays null, handled below */ }
-        if (!r || !r.ok) { perTopic.push([]); continue; }
-        try {
-          const raw = await r.json();
-          const rawItems: ApiItem[] = (Array.isArray(raw) ? raw : Array.isArray(raw?.feed) ? raw.feed : [])
-            .filter((ri: ApiItem) => !ri.collection);
-          perTopic.push(parseServerFeed(rawItems)
-            .filter(it => it.primary.sources?.[0]?.url)
-            .slice(0, 10)
-            .map(it => it.primary));
-        } catch { perTopic.push([]); }
-      }
-      for (let rank = 0; rank < 10; rank++) {
-        for (const list of perTopic) {
-          if (cancelled) return;
-          const s = list[rank];
-          if (!s || ddPrewarmedRef.current.has(s.id)) continue;
-          ddPrewarmedRef.current.add(s.id);
-          await warmStory(s);
-          if (!cancelled) await new Promise(res => setTimeout(res, 4000));
-        }
-      }
-    }, 3000);
-    return () => { cancelled = true; clearTimeout(timer); };
+        const raw = await AsyncStorage.getItem(AI_TAB_KEY);
+        if (raw && AI_TABS.some(t => t.topic === raw)) saved = raw as AiTopic;
+      } catch {}
+      if (!alive) return;
+      showTopic(saved, false);
+      prefetchAllAiTabs();
+    })();
+    return () => { alive = false; };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Store updates (prefetch, retries) land on screen without a reload.
+  useEffect(() => subscribeAiFeed((t) => {
+    if (t !== topicRef.current) return;
+    const e = getAiCards(t);
+    if (e) { setEntry(e); setLoading(false); setError(null); }
+  }), []);
+
+  const pickTopic = useCallback((t: AiTopic) => {
+    if (t === topicRef.current) {
+      listRef.current?.scrollToOffset({ offset: 0, animated: true });
+      return;
+    }
+    AsyncStorage.setItem(AI_TAB_KEY, t).catch(() => {});
+    showTopic(t, true);
+  }, [showTopic]);
+
+  // A tab hidden in Customize while it was open: fall back to the first tab.
+  useEffect(() => {
+    if (!tabs.some(t => t.topic === topic)) pickTopic(tabs[0]?.topic ?? 'breaking');
+  }, [tabs, topic, pickTopic]);
+
+  // Tap the AI Feed tab while on it: close any Deep Dive, back to the top.
   const navigation = useNavigation();
-  // Tap the AIFeed tab while on AIFeed → close any open Deep Dive + scroll
-  // to first card. Bug fix: previously this fired for ANY tabPress on the
-  // parent navigator, so tapping Feed/Saved/Settings would also reset AIFeed
-  // in the background. useFocusEffect ensures the listener is only attached
-  // while AIFeed is focused.
   useFocusEffect(useCallback(() => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const parent = (navigation as any).getParent?.();
@@ -430,39 +458,10 @@ export default function AIFeedScreen() {
     const unsub = parent.addListener('tabPress', () => {
       setOpenedItemState(null);
       setItemHistory([]);
-      flatListRef.current?.scrollToOffset({ offset: 0, animated: true });
+      listRef.current?.scrollToOffset({ offset: 0, animated: true });
     });
     return unsub;
   }, [navigation]));
-  // Persist Deep Dive open state so Activity recreation (fold/unfold) restores it.
-  // Write a "closed" marker (not removeItem) so close-then-fold race cannot
-  // resurrect a dead overlay — restore only if last write had closed:false.
-  const setOpenedItem = useCallback((item: FeedItem | null) => {
-    setOpenedItemState(item);
-    setOpenedRestored(false); // user-initiated open/close — animate normally
-    if (!item) setItemHistory([]);
-    if (item) {
-      const a = item.primary;
-      // Track usage: count Deep Dive opens as AI usage + article read.
-      trackAiUsage('deepDive').catch(() => {});
-      trackArticleRead(a.sources?.[0]?.name ?? '', (a as { category?: string }).category).catch(() => {});
-      trackDeepDive(a); // strong-intent signal for For-You ranking
-      AsyncStorage.setItem('@aifeed_open_item', JSON.stringify({
-        id: a.id, headline: a.headline, summary: a.summary, imageUrl: a.imageUrl,
-        url: a.sources?.[0]?.url ?? '', source: a.sources?.[0]?.name ?? '',
-        publishedAt: a.publishedAt, at: Date.now(), closed: false,
-      })).catch(() => {});
-    } else {
-      AsyncStorage.setItem('@aifeed_open_item', JSON.stringify({ closed: true, at: Date.now() })).catch(() => {});
-    }
-  }, []);
-  const { activeSources } = useSource();
-  const [topicCursor, setTopicCursor] = useState(0);
-  const [exhausted, setExhausted] = useState(false);
-  const [activeIdx, setActiveIdx] = useState(0);
-  const itemsRef = useRef<FeedItem[]>([]);
-  itemsRef.current = items;
-
 
   // Auto-hide tab bar on scroll; restore on blur.
   const { onScroll: onScrollHide, restore: restoreTabBar } = useTabBarAutoHide();
@@ -471,189 +470,7 @@ export default function AIFeedScreen() {
     return () => { restoreTabBar(); };
   }, [restoreTabBar]));
 
-  const isSourceActive = useCallback((s?: { sources?: { name?: string }[] }) =>
-    activeSources[s?.sources?.[0]?.name ?? ''] !== false, [activeSources]);
-
-  const loadTopic = useCallback(async (topicIdx: number, isInitial: boolean) => {
-    const topic = TOPIC_QUEUE[topicIdx % TOPIC_QUEUE.length];
-    if (isInitial) setLoading(true); else setLoadingMore(true);
-    try {
-      const r = await fetch(`${FEED_API_BASE}?topic=${topic}`);
-      if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      const raw = await r.json();
-      const rawItems: ApiItem[] = Array.isArray(raw) ? raw : Array.isArray(raw?.feed) ? raw.feed : [];
-      const incoming = parseServerFeed(rawItems)
-        .filter(it => it.primary.headline && it.primary.publishedAt)
-        .filter(it => !isExcluded(it.primary) && !it.allStories.every(isExcluded))
-        .filter(it => isSourceActive(it.primary));
-      const existingIds = new Set(itemsRef.current.map(it => it.primary.id));
-      // Was .slice(0, 30) here — capped EVERY topic other than breaking to 30
-      // items total, since this same cap applied to the initial load, not
-      // just load-more pagination increments (breaking's dedicated
-      // loadClusterForward above was already uncapped, so this only ever hid
-      // on non-breaking topics). Web dropped this same cap already; matching
-      // it here for real parity instead of just the breaking-topic path.
-      const newOnes = rankFeedItems(incoming.filter(it => !existingIds.has(it.primary.id)));
-      if (newOnes.length === 0 && !isInitial) {
-        // Stay within the user's selected topic — no auto-cycle into others.
-        // topicCursor also drives the visible topic-picker selection
-        // (currentTopic={TOPIC_QUEUE[topicCursor]}), so silently advancing it
-        // here used to switch the user's chosen topic pill without them
-        // asking for that. Matches web's behavior.
-        setExhausted(true);
-        return;
-      }
-      setItems(prev => isInitial ? newOnes : [...prev, ...newOnes]);
-      if (isInitial) setError(null);
-    } catch (e) {
-      if (isInitial) setError(String(e instanceof Error ? e.message : e));
-    } finally {
-      if (isInitial) setLoading(false); else setLoadingMore(false);
-    }
-  }, [isSourceActive]);
-
-  // Silent background refresh for stale-while-revalidate: fetch the current
-  // topic and REPLACE items without any loading/skeleton flicker. Only swaps
-  // in fresh data if the fetch actually returned something (never blanks the
-  // feed on a failed/empty response). No content compromise — just newer data.
-  const silentRefresh = useCallback(async (topicIdx: number) => {
-    const topic = TOPIC_QUEUE[topicIdx % TOPIC_QUEUE.length];
-    try {
-      const r = await fetch(`${FEED_API_BASE}?topic=${topic}`);
-      if (!r.ok) return;
-      const raw = await r.json();
-      const rawItems: ApiItem[] = Array.isArray(raw) ? raw : Array.isArray(raw?.feed) ? raw.feed : [];
-      const fresh = rankFeedItems(
-        parseServerFeed(rawItems)
-          .filter(it => it.primary.headline && it.primary.publishedAt)
-          .filter(it => !isExcluded(it.primary) && !it.allStories.every(isExcluded))
-          .filter(it => isSourceActive(it.primary))
-      );
-      if (fresh.length > 0) {
-        setItems(fresh);
-        setActiveIdx(0);
-        setTimeout(() => flatListRef.current?.scrollToOffset({ offset: 0, animated: false }), 0);
-        setError(null);
-      }
-    } catch { /* keep showing cached items */ }
-  }, [isSourceActive]);
-
-  // Default loader — trusts server clusters, ranks by freshness + importance.
-  // Fetches the current topic (breaking by default) and applies rankFeedItems.
-  // mode 'initial' → skeleton · 'refresh' → pull spinner · 'silent' → none
-  const loadClusterForward = useCallback(async (mode: 'initial' | 'refresh' | 'silent') => {
-    if (mode === 'initial') setLoading(true);
-    else if (mode === 'refresh') setRefreshing(true);
-    try {
-      const r = await fetch(`${FEED_API_BASE}?topic=breaking`);
-      if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      const raw = await r.json();
-      const rawItems: ApiItem[] = Array.isArray(raw) ? raw : Array.isArray(raw?.feed) ? raw.feed : [];
-      const next = rankFeedItems(
-        parseServerFeed(rawItems)
-          .filter(it => it.primary.headline && it.primary.publishedAt)
-          .filter(it => !isExcluded(it.primary) && !it.allStories.every(isExcluded))
-          .filter(it => isSourceActive(it.primary))
-      );
-      if (next.length > 0) {
-        setItems(next);
-        if (mode === 'refresh') {
-          setActiveIdx(0);
-          setTimeout(() => flatListRef.current?.scrollToOffset({ offset: 0, animated: false }), 0);
-        }
-        setError(null);
-      } else if (mode === 'initial' || mode === 'refresh') {
-        // Empty cluster response — fall back to the plain per-topic loader
-        // instead of a bare no-op. Previously 'refresh' just let the pull
-        // spinner spin down with nothing changed and no explanation, which
-        // read as "pull-to-refresh is broken".
-        await loadTopic(0, true);
-      }
-    } catch (e) {
-      if (mode === 'initial') {
-        setError(String(e instanceof Error ? e.message : e));
-      } else if (mode === 'refresh') {
-        // Same fallback on a hard failure (network/HTTP error) — give the
-        // pull-to-refresh a real second attempt via the per-topic endpoint
-        // before giving up silently.
-        try { await loadTopic(0, true); } catch { /* keep showing what's on screen */ }
-      }
-    } finally {
-      if (mode === 'initial') setLoading(false);
-      else if (mode === 'refresh') setRefreshing(false);
-    }
-  }, [loadTopic]);
-
-  // MOUNT-ONLY init: pre-warm + restore cached feed. Critical: NO screenH dep
-  // — fold/unfold must not re-fetch or re-setItems. Width-only restore happens
-  // in the dimension effect below.
-  const initialScreenHRef = useRef(screenH);
-  useEffect(() => {
-    fetch('https://ireader.onrender.com/api/news/sources').catch(() => {});
-    loadFollowed().catch(() => {});
-    AsyncStorage.getItem('@aifeed_cache_v3').then(raw => {
-      if (!raw) { loadClusterForward('initial'); return; }
-      try {
-        const c = JSON.parse(raw) as { items: FeedItem[]; topicCursor: number; activeIdx: number; at: number };
-        if (Array.isArray(c.items) && c.items.length > 0) {
-          // Stale-while-revalidate: render cache INSTANTLY at any age (no
-          // skeleton, no wait), then silently refresh in the background if it's
-          // older than 10 min. Makes every open after the first feel instant.
-          // Cap restore to 50 so label always matches content (prevents showing
-          // 300 multi-topic items under the "BREAKING" label).
-          // Restore the ACTUAL cached topic instead of forcing 0 — forcing
-          // breaking here while showing cached items from a different topic
-          // (e.g. technology) made the topic pill lie about what's on screen,
-          // and a subsequent pull-to-refresh would read that wrong cursor and
-          // silently swap in real breaking content, looking like "refresh
-          // dumped me back on the main feed".
-          const cursor = Number.isInteger(c.topicCursor) ? c.topicCursor % TOPIC_QUEUE.length : 0;
-          setItems(c.items.slice(0, 50));
-          setTopicCursor(cursor);
-          setActiveIdx(0);
-          setLoading(false);
-          setTimeout(() => flatListRef.current?.scrollToOffset({ offset: 0, animated: false }), 0);
-          if (Date.now() - c.at > 10 * 60_000) {
-            setTimeout(() => silentRefresh(cursor), 400);
-          }
-          return;
-        }
-      } catch {}
-      loadClusterForward('initial');
-    }).catch(() => loadClusterForward('initial'));
-  }, [loadTopic, silentRefresh, loadClusterForward]);
-
-  // Dimension change (fold open/close): re-snap to current activeIdx so the
-  // visible card stays put. No state reset, no refetch. activeIdx read fresh
-  // via ref to avoid re-creating effect on every scroll.
-  const activeIdxRef = useRef(activeIdx);
-  activeIdxRef.current = activeIdx;
-  const lastScreenHRef = useRef(screenH);
-  useEffect(() => {
-    if (lastScreenHRef.current === screenH) return;
-    lastScreenHRef.current = screenH;
-    if (itemsRef.current.length === 0) return;
-    const t = setTimeout(() => {
-      flatListRef.current?.scrollToOffset({ offset: activeIdxRef.current * screenH, animated: false });
-    }, 50);
-    return () => clearTimeout(t);
-  }, [screenH]);
-
-  // Persist feed cache whenever items or activeIdx change — debounced 600ms
-  // so rapid scrolling doesn't write to AsyncStorage on every snap. Bug fix G.
-  const cacheWriteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const topicCursorRef = useRef(topicCursor);
-  topicCursorRef.current = topicCursor;
-  const writeCacheNow = useCallback(() => {
-    if (itemsRef.current.length === 0) return;
-    AsyncStorage.setItem('@aifeed_cache_v3', JSON.stringify({
-      items: itemsRef.current, topicCursor: topicCursorRef.current, activeIdx: activeIdxRef.current, at: Date.now(),
-    })).catch(() => {});
-  }, []);
-
-  // Read a pending push-tap (written by App.tsx handleNotificationTap) and open
-  // its Deep Dive. Declared here so both the AppState listener and the focus
-  // effect below can call it.
+  // Push tap (written by App.tsx) opens that story's Deep Dive.
   const checkPendingOpen = useCallback(() => {
     AsyncStorage.getItem('@aifeed_pending_open').then(raw => {
       if (!raw) return;
@@ -667,219 +484,79 @@ export default function AIFeedScreen() {
       AsyncStorage.removeItem('@aifeed_pending_open').catch(() => {});
     }).catch(() => {});
   }, [setOpenedItem]);
-  useEffect(() => {
-    if (items.length === 0) return;
-    if (cacheWriteTimerRef.current) clearTimeout(cacheWriteTimerRef.current);
-    cacheWriteTimerRef.current = setTimeout(writeCacheNow, 600);
-    return () => {
-      if (cacheWriteTimerRef.current) clearTimeout(cacheWriteTimerRef.current);
-    };
-  }, [items, topicCursor, activeIdx, writeCacheNow]);
-
-  // Flush immediately when app backgrounds — covers the 600ms debounce window
-  // so a quick app-kill right after scrolling never loses the last position.
+  useFocusEffect(useCallback(() => { checkPendingOpen(); }, [checkPendingOpen]));
   useEffect(() => {
     const sub = AppState.addEventListener('change', (s) => {
-      if (s === 'background' || s === 'inactive') writeCacheNow();
-      else if (s === 'active') checkPendingOpen(); // notif tapped while already on AI Feed
+      if (s !== 'active') return;
+      checkPendingOpen();
+      const e = getAiCards(topicRef.current);
+      if (e && Date.now() - e.at > 10 * 60_000) load(topicRef.current, 'silent');
     });
     return () => sub.remove();
-  }, [writeCacheNow, checkPendingOpen]);
+  }, [checkPendingOpen, load]);
 
-  // PUSH-TAP DEEPLINK — re-check on every focus so taps work even when the
-  // AIFeedScreen is already mounted. Bug fix D: always clear pending in
-  // finally, even on JSON parse failure, so a malformed key can't poison
-  // every future focus. Bug fix F: if pending is honored, also stamp
-  // @aifeed_open_item as closed so the mount-restore effect can't fight
-  // this with a stale openedItem from before the tap.
-  // Read pending push-tap on focus (covers tab-switch / cold start); the
-  // AppState 'active' listener above covers the already-on-AI-Feed case.
-  useFocusEffect(useCallback(() => { checkPendingOpen(); }, [checkPendingOpen]));
+  const cards = useMemo(
+    () => (entry?.cards ?? []).filter(c => activeSources[c.primary.sources?.[0]?.name ?? ''] !== false),
+    [entry, activeSources],
+  );
+  const tabMeta = AI_TABS.find(t => t.topic === topic) ?? AI_TABS[1];
+  const colorFor = useCallback((c: AiCard) => (AI_TABS.find(t => t.topic === c.category)?.color ?? tabMeta.color), [tabMeta.color]);
 
-  // FOLD / UNFOLD DEEP-DIVE RESTORATION — mount only. Skip if:
-  //   - last write was a close marker
-  //   - older than 5 min (only fold/unfold flips count, not app resume hours later)
-  //   - a pending push-tap exists and is fresher (focus effect will handle it)
-  // Bug fix F: read pending alongside open_item and let whichever is newer win,
-  // so cold-start race between mount restore and focus restore can't show wrong card.
-  // Also wrap removeItem in catch so a malformed JSON never poisons future mounts.
-  useEffect(() => {
-    (async () => {
-      let openRaw: string | null = null;
-      let pendingRaw: string | null = null;
-      try {
-        [openRaw, pendingRaw] = await Promise.all([
-          AsyncStorage.getItem('@aifeed_open_item'),
-          AsyncStorage.getItem('@aifeed_pending_open'),
-        ]);
-      } catch { return; }
-      try {
-        if (!openRaw) return;
-        const a = JSON.parse(openRaw) as { id?: string; headline?: string; summary?: string; imageUrl?: string; url?: string; source?: string; publishedAt?: string; at: number; closed?: boolean };
-        if (a.closed) return;
-        if (!a.id || !a.headline) return;
-        if (Date.now() - a.at > 5 * 60_000) return;
-        // If pending is newer, let focus effect handle it instead.
-        if (pendingRaw) {
-          try {
-            const p = JSON.parse(pendingRaw) as { at: number };
-            if (p.at > a.at) return;
-          } catch {}
-        }
-        const story = { id: a.id, headline: a.headline, summary: a.summary ?? '', imageUrl: a.imageUrl ?? '', publishedAt: a.publishedAt ?? '', sources: a.url ? [{ name: a.source ?? '', url: a.url }] : [] } as Story;
-        setOpenedItemState({ primary: story, allStories: [story], sources: a.url ? [{ name: a.source ?? '', url: a.url }] : [] });
-        setOpenedRestored(true);
-      } catch {
-        AsyncStorage.removeItem('@aifeed_open_item').catch(() => {});
-      }
-    })();
-  }, []);
-
-  const onRefresh = useCallback(async () => {
-    setExhausted(false);
-    setActiveIdx(0);
-    flatListRef.current?.scrollToOffset({ offset: 0, animated: false });
-    if (topicCursorRef.current === 0) {
-      await loadClusterForward('refresh'); // default view: re-gather cross-topic clusters
-    } else {
-      setRefreshing(true);
-      setItems([]);
-      await loadTopic(topicCursorRef.current, true);
-      setRefreshing(false);
-    }
-  }, [loadTopic, loadClusterForward]);
-
-  const onEndReached = useCallback(() => {
-    if (loadingMore || exhausted) return;
-    loadTopic(topicCursor, false);
-  }, [loadingMore, exhausted, topicCursor, loadTopic]);
-
-  // When topicCursor advances (current topic exhausted), auto-load the next topic.
-  const prevTopicCursorRef = useRef(topicCursor);
-  useEffect(() => {
-    if (topicCursor === prevTopicCursorRef.current) return;
-    prevTopicCursorRef.current = topicCursor;
-    if (!exhausted) loadTopic(topicCursor, false);
-  }, [topicCursor, exhausted, loadTopic]);
-
-  const viewabilityConfig = useRef({ itemVisiblePercentThreshold: 60 }).current;
-  const onViewableItemsChanged = useRef(({ viewableItems }: { viewableItems: Array<{ index: number | null }> }) => {
-    const first = viewableItems[0];
-    if (first && first.index != null) setActiveIdx(first.index);
-  }).current;
-
-  const renderCard = useCallback(({ item, index }: { item: FeedItem; index: number }) => (
-    <FullPreviewCard
-      item={item}
-      index={index}
-      total={items.length}
-      width={screenW}
-      height={CARD_H}
-      topInset={insets.top}
-      isActive={index === activeIdx}
-      onOpen={() => setOpenedItem(item)}
-    />
-  ), [items.length, screenW, CARD_H, insets.top, setOpenedItem, activeIdx]);
-
-  if (loading && items.length === 0) {
-    return (
-      <View style={[styles.container, { paddingTop: insets.top }]} onLayout={onRootLayout}>
-        <Header topInset={insets.top} />
-        <AIFeedSkeleton />
-      </View>
-    );
-  }
-  if (error && items.length === 0) {
-    return (
-      <View style={[styles.container, { paddingTop: insets.top }]} onLayout={onRootLayout}>
-        <Header topInset={insets.top} />
-        <View style={styles.centered}>
-          <Ionicons name="cloud-offline-outline" size={28} color="#444" />
-          <Text style={styles.errorText}>{error}</Text>
-          <Pressable onPress={() => { setLoading(true); loadClusterForward('initial'); }} style={styles.retryBtn}>
-            <Text style={styles.retryText}>RETRY</Text>
-          </Pressable>
-        </View>
-      </View>
-    );
-  }
+  const renderCard = useCallback(({ item }: { item: AiCard }) => (
+    <BigCard card={item} width={cardW} accent={colorFor(item)} onOpen={() => setOpenedItem(item)} />
+  ), [cardW, colorFor, setOpenedItem]);
 
   return (
     <View style={styles.container} onLayout={onRootLayout}>
-      <Header
-        topInset={insets.top}
-        counter={items.length > 0 ? `${activeIdx + 1} / ${items.length}` : undefined}
-        currentTopic={TOPIC_QUEUE[topicCursor] ?? 'breaking'}
-        onPickTopic={(t) => {
-          const idx = TOPIC_QUEUE.indexOf(t);
-          if (idx < 0 || idx === topicCursor) return;
-          setItems([]);
-          setActiveIdx(0);
-          setTopicCursor(idx);
-          setExhausted(false);
-          flatListRef.current?.scrollToOffset({ offset: 0, animated: false });
-          if (idx === 0) loadClusterForward('initial'); // default view leads with clusters across all topics
-          else loadTopic(idx, true);
-        }}
-      />
-      <FlatList
-        ref={flatListRef}
-        data={items}
-        keyExtractor={it => it.primary.id}
-        renderItem={renderCard}
-        extraData={`${screenW}x${CARD_H}`}
-        snapToInterval={CARD_H}
-        getItemLayout={(_d, i) => ({ length: CARD_H, offset: CARD_H * i, index: i })}
-        snapToAlignment="start"
-        decelerationRate="fast"
-        showsVerticalScrollIndicator={false}
-        viewabilityConfig={viewabilityConfig}
-        onViewableItemsChanged={onViewableItemsChanged}
-        onScroll={onScrollHide}
-        scrollEventThrottle={16}
-        onEndReached={onEndReached}
-        onEndReachedThreshold={1.5}
-        refreshControl={
-          <RefreshControl
-            refreshing={refreshing}
-            onRefresh={onRefresh}
-            tintColor={VIOLET}
-            colors={[VIOLET]}
-          />
-        }
-        ListFooterComponent={
-          loadingMore ? (
-            <View style={[styles.footerCard, { height: screenH }]}>
-              <ActivityIndicator color={VIOLET} />
-              <Text style={styles.loadingText}>Loading more stories…</Text>
+      <AiHeader topInset={insets.top} tabs={tabs} active={topic} onPick={pickTopic} />
+      {loading && cards.length === 0 ? (
+        <BigCardSkeleton width={cardW} />
+      ) : error && cards.length === 0 ? (
+        <View style={styles.centered}>
+          <Ionicons name="cloud-offline-outline" size={28} color="#444" />
+          <Text style={styles.errorText}>{error}</Text>
+          <Pressable onPress={() => load(topic, 'initial')} style={styles.retryBtn}>
+            <Text style={styles.retryText}>RETRY</Text>
+          </Pressable>
+        </View>
+      ) : (
+        <FlatList
+          ref={listRef}
+          data={cards}
+          keyExtractor={c => c.key}
+          renderItem={renderCard}
+          contentContainerStyle={{ alignItems: 'center', paddingTop: 6, paddingBottom: insets.bottom + 110, gap: 18 }}
+          showsVerticalScrollIndicator={false}
+          onScroll={onScrollHide}
+          scrollEventThrottle={16}
+          initialNumToRender={3}
+          windowSize={7}
+          removeClippedSubviews={Platform.OS === 'android'}
+          refreshControl={
+            <RefreshControl refreshing={refreshing} onRefresh={() => load(topic, 'refresh')} tintColor={tabMeta.color} colors={[tabMeta.color]} />
+          }
+          ListEmptyComponent={
+            <View style={[styles.centered, { paddingTop: 80 }]}>
+              <Text style={{ color: '#777', fontSize: 14 }}>No stories here right now. Pull down to refresh.</Text>
             </View>
-          ) : exhausted ? (
-            <View style={[styles.footerCard, { height: screenH }]}>
-              <CelebratePop />
-              <Text style={{ color: '#fff', fontSize: 15, fontWeight: '700', marginBottom: 4 }}>You're all caught up</Text>
-              <Text style={{ color: '#666', fontSize: 12 }}>Pull down to refresh.</Text>
+          }
+          ListFooterComponent={cards.length > 0 ? (
+            <View style={{ alignItems: 'center', paddingVertical: 24 }}>
+              <Text style={{ color: '#555', fontSize: 12 }}>You're all caught up</Text>
             </View>
-          ) : null
-        }
-      />
+          ) : null}
+        />
+      )}
 
       {openedItem && (
         <DeepDiveOverlay
           key={openedItem.primary.id}
           item={openedItem}
-          restored={openedRestored}
           onClose={() => {
             if (itemHistory.length > 0) {
               const prev = itemHistory[itemHistory.length - 1];
               setItemHistory(h => h.slice(0, -1));
               setOpenedItemState(prev);
-              setOpenedRestored(false);
-              const a = prev.primary;
-              AsyncStorage.setItem('@aifeed_open_item', JSON.stringify({
-                id: a.id, headline: a.headline, summary: a.summary, imageUrl: a.imageUrl,
-                url: a.sources?.[0]?.url ?? '', source: a.sources?.[0]?.name ?? '',
-                publishedAt: a.publishedAt, at: Date.now(), closed: false,
-              })).catch(() => {});
             } else {
               setOpenedItem(null);
             }
@@ -890,70 +567,45 @@ export default function AIFeedScreen() {
           }}
         />
       )}
-
     </View>
   );
 }
 
-// ── Header ─────────────────────────────────────────────────────────────────
-const TOPIC_LABELS_MOBILE: Record<string, string> = {
-  breaking: 'BREAKING',
-  technology: 'TECHNOLOGY',
-  'india-politics': 'INDIA',
-  geopolitics: 'WORLD',
-  markets: 'MARKETS',
-  business: 'BUSINESS',
-};
-
-function Header({ topInset, counter, currentTopic, onPickTopic }: {
-  topInset: number; counter?: string;
-  currentTopic?: string; onPickTopic?: (t: string) => void;
+// ── Header: title + the main feed's tabs ───────────────────────────────────
+function AiHeader({ topInset, tabs, active, onPick }: {
+  topInset: number;
+  tabs: readonly typeof AI_TABS[number][];
+  active: AiTopic;
+  onPick: (t: AiTopic) => void;
 }) {
-  const counterScale = useRef(new Animated.Value(1)).current;
-  useEffect(() => {
-    if (!counter) return;
-    Animated.sequence([
-      Animated.timing(counterScale, { toValue: 1.15, duration: 140, useNativeDriver: true }),
-      Animated.spring(counterScale, { toValue: 1, friction: 4, tension: 100, useNativeDriver: true }),
-    ]).start();
-  }, [counter, counterScale]);
-  const topic = currentTopic ?? 'breaking';
   return (
-    <View style={[styles.header, { paddingTop: topInset + 10, flexDirection: 'column', alignItems: 'stretch', paddingHorizontal: 0 }]} pointerEvents="box-none">
-      {/* Top row: label + counter */}
-      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16, marginBottom: 8 }}>
-        <View style={styles.pill}>
-          <Ionicons name="sparkles" size={11} color={VIOLET} />
-          <Text style={styles.pillText}>AI FEED</Text>
-        </View>
-        {counter && (
-          <Animated.View style={[styles.pill, { paddingHorizontal: 10, transform: [{ scale: counterScale }] }]}>
-            <Text style={[styles.pillText, { letterSpacing: 0.6, color: '#aaa' }]}>{counter}</Text>
-          </Animated.View>
-        )}
+    <View style={{ paddingTop: topInset + 8, paddingBottom: 6, backgroundColor: '#050507' }}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7, paddingHorizontal: 16, marginBottom: 8 }}>
+        <Ionicons name="sparkles" size={18} color={VIOLET} />
+        <Text style={{ color: '#fff', fontSize: 24, fontWeight: '800', letterSpacing: -0.3 }}>AI Feed</Text>
       </View>
-      {/* Horizontal topic pills */}
       <ScrollView
         horizontal
         showsHorizontalScrollIndicator={false}
-        contentContainerStyle={{ paddingHorizontal: 16, gap: 8, flexDirection: 'row', alignItems: 'center' }}
+        contentContainerStyle={{ paddingHorizontal: 16, gap: 8, flexDirection: 'row', alignItems: 'center', height: 44 }}
       >
-        {Object.entries(TOPIC_LABELS_MOBILE).map(([key, label]) => {
-          const active = key === topic;
+        {tabs.map(t => {
+          const on = t.topic === active;
           return (
             <Pressable
-              key={key}
-              onPress={() => onPickTopic?.(key)}
+              key={t.topic}
+              onPress={() => onPick(t.topic)}
               style={{
-                flexDirection: 'row', alignItems: 'center',
+                flexDirection: 'row', alignItems: 'center', gap: 5,
                 paddingHorizontal: 13, paddingVertical: 7, borderRadius: 20,
-                backgroundColor: active ? VIOLET : 'rgba(20,20,28,0.72)',
-                borderWidth: StyleSheet.hairlineWidth,
-                borderColor: active ? VIOLET : 'rgba(255,255,255,0.12)',
+                backgroundColor: on ? '#FFFFFF' : 'rgba(255,255,255,0.06)',
+                borderWidth: 1,
+                borderColor: on ? 'transparent' : 'rgba(255,255,255,0.12)',
               }}
             >
-              <Text style={{ color: active ? '#fff' : 'rgba(255,255,255,0.65)', fontSize: 11, fontWeight: '800', letterSpacing: 1.2 }}>
-                {label}
+              <Ionicons name={t.icon} size={13} color={on ? '#000000' : 'rgba(255,255,255,0.45)'} />
+              <Text style={{ color: on ? '#000000' : 'rgba(255,255,255,0.55)', fontSize: 13, fontWeight: '700', letterSpacing: 0.2 }}>
+                {t.label}
               </Text>
             </Pressable>
           );
@@ -963,221 +615,148 @@ function Header({ topInset, counter, currentTopic, onPickTopic }: {
   );
 }
 
-// ── Full-bleed card ─────────────────────────────────────────────────────────
-function FullPreviewCard({ item, index: _i, total: _t, width, height: cardH, topInset, isActive, onOpen }: {
-  item: FeedItem; index: number; total: number; width: number; height: number; topInset: number; isActive: boolean; onOpen: () => void;
+// ── Big card: picture, headline, AI points ─────────────────────────────────
+const BigCard = React.memo(function BigCard({ card, width, accent, onOpen }: {
+  card: AiCard; width: number; accent: string; onOpen: () => void;
 }) {
-  // Width and height both come from the parent's onLayout-measured screen
-  // size (see AIFeedScreen's onRootLayout) rather than useWindowDimensions
-  // here, which used to miss/lag the fold/unfold transition on Samsung
-  // foldables. Height staying prop-driven also still matches the FlatList
-  // layout (getItemLayout) and prevents drift on scroll.
-  const story = item.primary;
+  const story = card.primary;
+  const imgH = Math.round(Math.min(width * 0.6, 340));
+  const [imgFailed, setImgFailed] = useState(false);
   const dominant = useMemo(() => getArticleColor(story.id || story.headline), [story.id, story.headline]);
-  const accent = useMemo(() => lighten(dominant, 0.55), [dominant]);
-  const sourceName = item.sources[0]?.name ?? story.sources?.[0]?.name ?? 'Unknown';
-  const extraSources = Math.max(0, item.sources.length - 1);
-  const { deepDiveDepth, timeFormat } = useSettings();
-  const [hasCached, setHasCached] = useState(false);
-  const [aiBullets, setAiBullets] = useState<string[] | null>(null);
-  const [quote, setQuote] = useState<{ text: string; by: string } | null>(null);
-
-  // Card preview used to fire its own network call every time, ignoring the
-  // fact that opening the full Deep Dive for this same story may already have
-  // written a local cache entry (and vice versa) — that's why Deep Dive could
-  // "work" while the card right next to it stayed on the plain-text fallback.
-  // Check cache first (instant), only hit the network on a genuine miss, and
-  // persist a successful preview response so the full Deep Dive (or a revisit
-  // of this card) doesn't re-pay for the same generation.
-  useEffect(() => {
-    if (!isActive || aiBullets) return;
-    let cancelled = false;
-    (async () => {
-      const cached = await readDeepDiveCache(story.id, deepDiveDepth);
-      if (cancelled) return;
-      if (cached) {
-        setHasCached(true);
-        if (cached.tldr?.length) setAiBullets(cached.tldr.slice(0, 4));
-        if (cached.quote?.text) setQuote(cached.quote);
-        return;
-      }
-      try {
-        const body = JSON.stringify({
-          url: story.sources?.[0]?.url ?? '',
-          headline: story.headline,
-          paragraphs: [story.headline + '. ' + (story.summary ?? story.headline)],
-          sourceUrls: [story.sources?.[0]?.url].filter(Boolean) as string[],
-          depth: deepDiveDepth,
-          publishedAt: story.publishedAt,
-        });
-        const doFetch = () => fetch(DEEPDIVE_API, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
-        let res = await doFetch();
-        // Render free-tier cold start returns 502/503 — same one-retry pattern
-        // as the full Deep Dive open flow, just a shorter wait since this is
-        // a best-effort preview, not a screen the user is staring at loading.
-        if (!res.ok && (res.status === 502 || res.status === 503) && !cancelled) {
-          await new Promise(r => setTimeout(r, 12000));
-          if (cancelled) return;
-          res = await doFetch();
-        }
-        if (!res.ok || cancelled) return;
-        const json: DeepDiveData = await res.json();
-        if (cancelled) return;
-        if (json.tldr?.length) setAiBullets(json.tldr.slice(0, 4)); // keep ** — FactText renders them in accent colour
-        if (json.quote?.text) setQuote(json.quote);
-        writeDeepDiveCache(story.id, json, deepDiveDepth).catch(() => {});
-        setHasCached(true);
-      } catch {}
-    })();
-    return () => { cancelled = true; };
-  }, [story.id, deepDiveDepth, isActive]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  // Hero zoom-in when card mounts/lands on screen
-  const heroScale = useRef(new Animated.Value(1.08)).current;
-  const textOp = useRef(new Animated.Value(0)).current;
-  const textTy = useRef(new Animated.Value(16)).current;
-  useEffect(() => {
-    Animated.timing(heroScale, { toValue: 1, duration: 600, useNativeDriver: true }).start();
-    Animated.parallel([
-      Animated.timing(textOp, { toValue: 1, duration: 350, delay: 120, useNativeDriver: true }),
-      Animated.spring(textTy, { toValue: 0, friction: 6, tension: 80, useNativeDriver: true }),
-    ]).start();
-  }, [heroScale, textOp, textTy]);
-
-  const bullets = aiBullets ?? (story.summary ? splitToBullets(story.summary) : null);
-
+  const lead = card.sources[0]?.name ?? story.sources?.[0]?.name ?? '';
+  const more = Math.max(0, card.sources.length - 1);
+  const url = story.sources?.[0]?.url ?? '';
+  const headline = decodeEntities(story.headline ?? '');
+  const kicker = card.kicker && card.kicker.toLowerCase() !== lead.toLowerCase() ? card.kicker : '';
   return (
-    <Pressable
-      onPress={onOpen}
-      style={({ pressed }) => ({
-        width, height: cardH,
-        backgroundColor: darken(dominant, 0.7),
-        overflow: 'hidden', borderRadius: 20,
-        transform: [{ scale: pressed ? 0.985 : 1 }],
-      })}
-    >
-      {/* Vibrant card body — image bleeds into solid dominant, then the colour
-          deepens toward the bottom (main-feed card treatment, matches web). */}
-      <LinearGradient
-        colors={[dominant, darken(dominant, 0.45), darken(dominant, 0.7)]}
-        locations={[0.44, 0.78, 1]}
-        style={StyleSheet.absoluteFill}
-        pointerEvents="none"
-      />
-
-      {/* ── Image block on TOP (main-feed card style) — natural cover crop at a
-          fixed height instead of stretching full-bleed behind the text ── */}
-      <View style={{ height: '44%', overflow: 'hidden' }}>
-        {story.imageUrl ? (
-          <Animated.View style={[StyleSheet.absoluteFill, { transform: [{ scale: heroScale }] }]}>
-            <Image source={{ uri: story.imageUrl }} style={StyleSheet.absoluteFill} contentFit="cover" transition={0} />
-          </Animated.View>
+    <Pressable onPress={onOpen} style={({ pressed }) => [bigStyles.card, { width, opacity: pressed ? 0.92 : 1 }]}>
+      <View style={{ width: '100%', height: imgH, backgroundColor: '#0b0b12' }}>
+        {story.imageUrl && !imgFailed ? (
+          <Image
+            source={{ uri: story.imageUrl }}
+            style={StyleSheet.absoluteFill}
+            contentFit="cover"
+            transition={200}
+            cachePolicy="memory-disk"
+            recyclingKey={card.key}
+            onError={() => setImgFailed(true)}
+          />
         ) : (
-          <NoImageFallback dominant={dominant} accent={accent} source={sourceName} url={story.sources?.[0]?.url} />
+          <NoImageFallback dominant={dominant} accent={lighten(dominant, 0.55)} />
         )}
-        {/* Top scrim + vibrant bleed into dominant (same ramp as web/main feed) */}
         <LinearGradient
-          colors={['rgba(0,0,0,0.30)', 'transparent', `${dominant}55`, `${dominant}CC`, dominant]}
-          locations={[0, 0.35, 0.62, 0.85, 1]}
+          colors={['transparent', 'rgba(0,0,0,0.75)']}
+          locations={[0.5, 1]}
           style={StyleSheet.absoluteFill}
-          pointerEvents="none"
         />
+        <View style={bigStyles.imgFooter}>
+          {kicker ? (
+            <View style={[bigStyles.kicker, { backgroundColor: accent }]}>
+              <Text numberOfLines={1} style={bigStyles.kickerText}>{kicker.toUpperCase()}</Text>
+            </View>
+          ) : <View />}
+          <Text style={bigStyles.ago}>{agoShort(card.newestAt)}</Text>
+        </View>
       </View>
 
-      {hasCached && (
-        <View style={[styles.readyBadge, { top: 12 }]}>
-          <Ionicons name="sparkles" size={9} color="#86efac" />
-          <Text style={styles.readyText}>READY</Text>
-        </View>
-      )}
-
-      {/* ── Text section — flows below the image like a main-feed card. Top-
-          anchored: centering was tried but pushes the whole block (including
-          the headline) up when content is long, clipping/overlapping the
-          headline's later lines under the bullets box. Top-anchored only
-          ever clips trailing content (the least important part) if content
-          truly overflows — never the headline. ── */}
-      <Animated.View
-        style={{
-          flex: 1, overflow: 'hidden',
-          paddingHorizontal: 20, paddingBottom: 30, paddingTop: 10,
-          opacity: textOp, transform: [{ translateY: textTy }],
-        }}
-      >
-        {/* Time · Source */}
-        <View style={[styles.metaRow, { marginBottom: 8, gap: 8 }]}>
-          <Text style={[styles.metaText, { color: 'rgba(255,255,255,0.5)' }]}>{timeFormat === 'absolute' ? timeAbs(story.publishedAt) : timeAgo(story.publishedAt)}</Text>
-          <Text style={[styles.metaText, { color: 'rgba(255,255,255,0.3)' }]}>·</Text>
-          <Text style={[styles.metaText, { color: 'rgba(255,255,255,0.5)' }]} numberOfLines={1}>{sourceName}</Text>
-          {extraSources > 0 && <Text style={[styles.metaText, { color: 'rgba(255,255,255,0.35)' }]}>+{extraSources}</Text>}
-        </View>
-        {(() => {
-          // Android: adaptive type — short content leaves dead space at this
-          // card height, so scale fonts UP as content shrinks. Word/char caps
-          // keep long content at today's sizes (never overflow). iOS unchanged.
-          const isAndroid = Platform.OS === 'android';
-          const hLen = story.headline?.length ?? 0;
-          const headlineSize = !isAndroid ? 24 : hLen <= 50 ? 29 : hLen <= 80 ? 27 : hLen <= 110 ? 25.5 : 24;
-          // 3 bullets of 35-50 words each is a wide range (105-150 words), so
-          // step the type down as density rises rather than clamping lines —
-          // clamping used to cut bullets mid-sentence.
-          const bulletWords = (bullets ?? []).slice(0, 3).join(' ').split(/\s+/).filter(Boolean).length;
-          const bulletSize = !isAndroid
-            ? 16
-            : bulletWords <= 70 ? 17.5
-            : bulletWords <= 105 ? 16.5
-            : bulletWords <= 135 ? 15.5
-            : 14.5;
-          const rssSize = !isAndroid ? 15.5 : bulletWords <= 45 ? 16.5 : 16;
-          return (
-            <>
-        <Text style={[styles.cardHeadline, { fontSize: headlineSize, lineHeight: headlineSize * 1.25, marginBottom: 14 }]} numberOfLines={3}>
-          {story.headline}
+      <View style={{ paddingHorizontal: 16, paddingTop: 14, paddingBottom: 14 }}>
+        <Text style={bigStyles.headline}>{headline}</Text>
+        <Text style={bigStyles.meta} numberOfLines={1}>
+          {lead}{more > 0 ? `  ·  +${more} ${more === 1 ? 'outlet' : 'outlets'}` : ''}
         </Text>
-        {bullets?.length ? (
-          <View style={{
-            backgroundColor: 'rgba(0,0,0,0.38)',
-            borderRadius: 12, padding: 12,
-            borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(255,255,255,0.10)',
-            gap: 6,
-          }}>
-            {/* 3 bullets, full-length (never line-clamped — clamping cut them
-                mid-sentence). Density is handled by stepping bulletSize down
-                above instead, and the container keeps overflow:'hidden' as
-                the final safety net. */}
-            {bullets.slice(0, 3).map((bullet, bi) => (
-              <View key={bi} style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 9 }}>
-                <View style={{ width: 5, height: 5, borderRadius: 3, marginTop: 8, backgroundColor: aiBullets ? accent : `${accent}66`, flexShrink: 0 }} />
-                <FactText text={bullet.trim()} color={accent} style={{ color: 'rgba(255,255,255,0.92)', fontSize: bulletSize, lineHeight: bulletSize * 1.47, flex: 1, letterSpacing: 0.1 }} />
+
+        {card.points ? (
+          <View style={{ marginTop: 12, gap: 10 }}>
+            {card.points.map((p, i) => (
+              <View key={i} style={{ flexDirection: 'row', gap: 10 }}>
+                <View style={[bigStyles.dot, { backgroundColor: accent }]} />
+                <FactText text={p} color={lighten(accent, 0.25)} style={bigStyles.point} />
               </View>
             ))}
-            {quote && quote.text && (
-              <View style={{ borderLeftWidth: 3, borderLeftColor: accent, paddingLeft: 12, marginTop: 4 }}>
-                <Text style={{ color: '#fff', fontSize: 15, fontStyle: 'italic', lineHeight: 22 }}>“{quote.text}”</Text>
-                {!!quote.by && <Text style={{ color: 'rgba(255,255,255,0.55)', fontSize: 12, fontWeight: '700', marginTop: 4 }}>— {quote.by}</Text>}
-              </View>
-            )}
           </View>
-        ) : (
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-            <Ionicons name="sparkles" size={13} color={VIOLET} />
-            <Text style={{ color: VIOLET, fontSize: 12, fontWeight: '700', letterSpacing: 0.8 }}>TAP FOR AI DEEP DIVE</Text>
-          </View>
-        )}
-        {/* RSS summary below the AI box — fills the dead space under short
-            bullet sets and gives the publisher's own framing of the story. */}
-        {!!story.summary?.trim() && story.summary.trim() !== story.headline.trim() && (
-          <Text numberOfLines={5} style={{ color: 'rgba(255,255,255,0.72)', fontSize: rssSize, lineHeight: rssSize * 1.48, marginTop: 14 }}>
-            {story.summary.replace(/<[^>]+>/g, '').trim()}
+        ) : card.summary ? (
+          <Text style={[bigStyles.point, { marginTop: 12, color: 'rgba(255,255,255,0.62)' }]} numberOfLines={4}>
+            {card.summary}
           </Text>
-        )}
-            </>
-          );
-        })()}
-      </Animated.View>
+        ) : null}
+
+        <View style={bigStyles.actions}>
+          <View style={[bigStyles.actionBtn, { borderColor: accent + '66' }]}>
+            <Ionicons name="sparkles" size={13} color={accent} />
+            <Text style={[bigStyles.actionText, { color: accent }]}>Deep dive</Text>
+          </View>
+          {url ? (
+            <Pressable
+              hitSlop={6}
+              onPress={() => {
+                trackArticleRead(lead, card.category).catch(() => {});
+                WebBrowser.openBrowserAsync(url).catch(() => {});
+              }}
+              style={bigStyles.actionBtn}
+            >
+              <Ionicons name="open-outline" size={13} color="rgba(255,255,255,0.7)" />
+              <Text style={bigStyles.actionText}>Read at {lead || 'source'}</Text>
+            </Pressable>
+          ) : null}
+        </View>
+      </View>
     </Pressable>
   );
+});
+
+function BigCardSkeleton({ width }: { width: number }) {
+  const pulse = useRef(new Animated.Value(0.4)).current;
+  useEffect(() => {
+    const loop = Animated.loop(Animated.sequence([
+      Animated.timing(pulse, { toValue: 0.9, duration: 700, useNativeDriver: true }),
+      Animated.timing(pulse, { toValue: 0.4, duration: 700, useNativeDriver: true }),
+    ]));
+    loop.start();
+    return () => loop.stop();
+  }, [pulse]);
+  return (
+    <View style={{ alignItems: 'center', paddingTop: 6, gap: 18 }}>
+      {[0, 1].map(i => (
+        <Animated.View key={i} style={[bigStyles.card, { width, opacity: pulse }]}>
+          <View style={{ height: Math.round(Math.min(width * 0.6, 340)), backgroundColor: '#15151d' }} />
+          <View style={{ padding: 16, gap: 10 }}>
+            <View style={{ height: 20, width: '90%', borderRadius: 6, backgroundColor: '#1c1c26' }} />
+            <View style={{ height: 20, width: '60%', borderRadius: 6, backgroundColor: '#1c1c26' }} />
+            {[0, 1, 2].map(j => <View key={j} style={{ height: 14, width: '95%', borderRadius: 5, backgroundColor: '#17171f' }} />)}
+          </View>
+        </Animated.View>
+      ))}
+    </View>
+  );
 }
+
+const bigStyles = StyleSheet.create({
+  card: {
+    borderRadius: 22,
+    overflow: 'hidden',
+    backgroundColor: '#101017',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(255,255,255,0.10)',
+  },
+  imgFooter: {
+    position: 'absolute', left: 12, right: 12, bottom: 10,
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10,
+  },
+  kicker: { flexShrink: 1, paddingHorizontal: 9, paddingVertical: 4, borderRadius: 8 },
+  kickerText: { color: '#000', fontSize: 11, fontWeight: '800', letterSpacing: 0.6 },
+  ago: { color: 'rgba(255,255,255,0.85)', fontSize: 12, fontWeight: '600' },
+  headline: { color: '#fff', fontSize: 22, lineHeight: 29, fontWeight: '800', letterSpacing: -0.2 },
+  meta: { color: 'rgba(255,255,255,0.5)', fontSize: 12.5, fontWeight: '600', marginTop: 6 },
+  dot: { width: 6, height: 6, borderRadius: 3, marginTop: 8 },
+  point: { flex: 1, color: 'rgba(255,255,255,0.86)', fontSize: 15, lineHeight: 22 },
+  actions: { flexDirection: 'row', gap: 8, marginTop: 16, flexWrap: 'wrap' },
+  actionBtn: {
+    flexDirection: 'row', alignItems: 'center', gap: 6,
+    paddingHorizontal: 12, paddingVertical: 7, borderRadius: 16,
+    borderWidth: 1, borderColor: 'rgba(255,255,255,0.14)',
+  },
+  actionText: { color: 'rgba(255,255,255,0.75)', fontSize: 12.5, fontWeight: '700' },
+});
 
 // ── Related story card (EARLIER IN STORY) — pre-fetches AI bullets ─────────
 function RelatedStoryCard({ s, onPress }: { s: Story; onPress: () => void }) {
