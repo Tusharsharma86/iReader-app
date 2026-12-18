@@ -649,7 +649,7 @@ const BigCard = React.memo(function BigCard({ card, accent, onOpen }: {
 }) {
   const story = card.primary;
   const [imgFailed, setImgFailed] = useState(false);
-  const lead = card.sources[0]?.name ?? story.sources?.[0]?.name ?? '';
+  const lead = story.sources?.[0]?.name ?? card.sources[0]?.name ?? '';
   const more = Math.max(0, card.sources.length - 1);
   const url = story.sources?.[0]?.url ?? '';
   const headline = decodeEntities(story.headline ?? '');
@@ -667,7 +667,7 @@ const BigCard = React.memo(function BigCard({ card, accent, onOpen }: {
     >
       <div style={{ position: 'relative', width: '100%', aspectRatio: '5 / 3', maxHeight: 340, background: '#0b0b12' }}>
         <img
-          src={story.imageUrl && !imgFailed ? story.imageUrl : FALLBACK_IMG}
+          src={card.imageUrl && !imgFailed ? card.imageUrl : FALLBACK_IMG}
           alt=""
           loading="lazy"
           decoding="async"

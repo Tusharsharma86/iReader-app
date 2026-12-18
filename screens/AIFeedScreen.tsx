@@ -623,7 +623,7 @@ const BigCard = React.memo(function BigCard({ card, width, accent, onOpen }: {
   const imgH = Math.round(Math.min(width * 0.6, 340));
   const [imgFailed, setImgFailed] = useState(false);
   const dominant = useMemo(() => getArticleColor(story.id || story.headline), [story.id, story.headline]);
-  const lead = card.sources[0]?.name ?? story.sources?.[0]?.name ?? '';
+  const lead = story.sources?.[0]?.name ?? card.sources[0]?.name ?? '';
   const more = Math.max(0, card.sources.length - 1);
   const url = story.sources?.[0]?.url ?? '';
   const headline = decodeEntities(story.headline ?? '');
@@ -631,9 +631,9 @@ const BigCard = React.memo(function BigCard({ card, width, accent, onOpen }: {
   return (
     <Pressable onPress={onOpen} style={({ pressed }) => [bigStyles.card, { width, opacity: pressed ? 0.92 : 1 }]}>
       <View style={{ width: '100%', height: imgH, backgroundColor: '#0b0b12' }}>
-        {story.imageUrl && !imgFailed ? (
+        {card.imageUrl && !imgFailed ? (
           <Image
-            source={{ uri: story.imageUrl }}
+            source={{ uri: card.imageUrl }}
             style={StyleSheet.absoluteFill}
             contentFit="cover"
             transition={200}

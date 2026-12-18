@@ -11,7 +11,7 @@ import { entityBoostScore } from './entityFollowStore';
 import { rankStories } from './personalization';
 
 const FEED_API = 'https://ireader.onrender.com/api/news/feed';
-const CACHE_PREFIX = '@aifeed_v5_'; // v5: lead-story fix
+const CACHE_PREFIX = '@aifeed_v6_'; // v6: card imageUrl
 const MAX_CARDS = 60;
 const MAX_STORIES_PER_CARD = 8;
 
@@ -35,6 +35,7 @@ export interface AiCard {
   allStories: Story[];
   sources: { name: string; url: string }[];
   points: string[] | null;              // AI points, null until the server has them
+  imageUrl: string;                     // lead's picture, else an on-topic report's
   summary: string;
   newestAt: string;
   category: string;
@@ -124,6 +125,7 @@ function singleCard(s: ApiStory, category: string): AiCard | null {
     allStories: [s],
     sources,
     points: cleanPoints(s.aiPoints),
+    imageUrl: s.imageUrl || '',
     summary: decode(s.aiSummary || s.summary || ''),
     newestAt: s.publishedAt,
     category,
@@ -143,15 +145,29 @@ export function parseAiFeed(raw: unknown, category: string): AiCard[] {
       }
       const articles = it.articles.filter(a => a?.headline && !isExcluded(a));
       if (articles.length === 0) continue;
-      const primary = pickPrimary(articles, `${it.topicTitle ?? ''} ${it.topicSummary ?? ''}`);
+      const title = `${it.topicTitle ?? ''} ${it.topicSummary ?? ''}`;
+      const primary = pickPrimary(articles, title);
       const stories = articles.slice(0, MAX_STORIES_PER_CARD);
+      // Lead has no picture: borrow one from an on-topic report only.
+      const imageUrl = primary.imageUrl
+        || articles.filter(a => a.imageUrl && titleMatch(a.headline ?? '', title) > 0)
+          .sort((a, b) => titleMatch(b.headline ?? '', title) - titleMatch(a.headline ?? '', title))[0]?.imageUrl
+        || '';
+      // Lead's outlet first, so the card names the outlet whose headline it shows.
+      const leadName = (primary.sources?.[0]?.name ?? '').toLowerCase();
+      const allSources = dedupeSources(articles.flatMap(a => a.sources ?? []));
+      const sources = [
+        ...allSources.filter(x => x.name.toLowerCase() === leadName),
+        ...allSources.filter(x => x.name.toLowerCase() !== leadName),
+      ];
       out.push({
         key: `${category}:${primary.id}`,
         kicker: decode(it.topicTitle ?? ''),
         primary,
         allStories: stories,
-        sources: dedupeSources(articles.flatMap(a => a.sources ?? [])),
+        sources,
         points: cleanPoints(it.aiPoints),
+        imageUrl,
         summary: decode(it.topicSummary || primary.aiSummary || primary.summary || ''),
         newestAt: newestOf(articles),
         category,
@@ -271,7 +287,7 @@ async function fetchOne(topic: AiTopic): Promise<AiCard[]> {
       emit(topic);
       emit('myspace');
       // Pictures of the first cards load before the tab is opened.
-      const urls = cards.slice(0, 6).map(c => c.primary.imageUrl).filter(Boolean) as string[];
+      const urls = cards.slice(0, 6).map(c => c.imageUrl).filter(Boolean) as string[];
       if (urls.length) Image.prefetch(urls).catch(() => {});
     }
     return cards;
