@@ -317,6 +317,22 @@ function buildSyntheticFallbackRN(_stories: Story[], lead: Story): DeepDiveData 
 // cards. A card the server has not finished yet shows its summary instead of
 // a spinner. Tap a card for the full Deep Dive.
 const AI_TAB_KEY = '@aifeed_tab_v1';
+// Reading spot per tab, so leaving the AI Feed (an article, another tab, the
+// app in the background) and coming back lands where you were. Kept on disk
+// for 30 minutes in case Android recreates the screen.
+const AI_SCROLL_KEY = '@aifeed_scroll_v1';
+const scrollPos: Record<string, { y: number; at: number }> = {};
+let scrollPosLoaded = false;
+function saveScrollPos() { AsyncStorage.setItem(AI_SCROLL_KEY, JSON.stringify(scrollPos)).catch(() => {}); }
+async function loadScrollPos() {
+  if (scrollPosLoaded) return;
+  scrollPosLoaded = true;
+  try {
+    const raw = await AsyncStorage.getItem(AI_SCROLL_KEY);
+    const v = raw ? JSON.parse(raw) as typeof scrollPos : {};
+    for (const [k, e] of Object.entries(v)) if (e && Date.now() - e.at < 30 * 60_000 && !scrollPos[k]) scrollPos[k] = e;
+  } catch {}
+}
 
 function agoShort(iso: string): string {
   const t = Date.parse(iso);
@@ -357,6 +373,21 @@ export default function AIFeedScreen() {
   const [openedItem, setOpenedItemState] = useState<FeedItem | null>(null);
   const [itemHistory, setItemHistory] = useState<FeedItem[]>([]);
   const listRef = useRef<FlatList<AiCard> | null>(null);
+  // Offset to go back to once the list has enough content for it.
+  const pendingY = useRef(0);
+  const curY = useRef(0);
+  const restoreScroll = useCallback((t: AiTopic) => {
+    const y = scrollPos[t]?.y ?? 0;
+    pendingY.current = y;
+    curY.current = y;
+    listRef.current?.scrollToOffset({ offset: y, animated: false });
+    // Fewer cards than before: stop waiting and let scrolling record again.
+    setTimeout(() => { if (pendingY.current === y) pendingY.current = 0; }, 2000);
+  }, []);
+  const onListContentSize = useCallback((_w: number, h: number) => {
+    const y = pendingY.current;
+    if (y > 0 && h > y) { listRef.current?.scrollToOffset({ offset: y, animated: false }); pendingY.current = 0; }
+  }, []);
   const retryRef = useRef<{ topic: AiTopic | null; tries: number; timer: ReturnType<typeof setTimeout> | null }>({ topic: null, tries: 0, timer: null });
 
   const setOpenedItem = useCallback((item: FeedItem | null) => {
@@ -404,17 +435,17 @@ export default function AIFeedScreen() {
     setEntry(cached);
     setError(null);
     setLoading(!cached);
-    if (scrollTop) listRef.current?.scrollToOffset({ offset: 0, animated: false });
+    if (scrollTop) restoreScroll(t);
     if (!cached) load(t, 'initial');
     else if (Date.now() - cached.at > 5 * 60_000) load(t, 'silent');
     else scheduleRetry(t, cached.cards);
-  }, [load, scheduleRetry]);
+  }, [load, scheduleRetry, restoreScroll]);
 
   // Mount: restore disk cache, start the all-tab prefetch, open the last tab.
   useEffect(() => {
     let alive = true;
     (async () => {
-      await restoreAiFeed();
+      await Promise.all([restoreAiFeed(), loadScrollPos()]);
       let saved: AiTopic = 'breaking';
       try {
         const raw = await AsyncStorage.getItem(AI_TAB_KEY);
@@ -422,6 +453,7 @@ export default function AIFeedScreen() {
       } catch {}
       if (!alive) return;
       showTopic(saved, false);
+      restoreScroll(saved);
       prefetchAllAiTabs();
     })();
     return () => { alive = false; };
@@ -437,6 +469,7 @@ export default function AIFeedScreen() {
 
   const pickTopic = useCallback((t: AiTopic) => {
     if (t === topicRef.current) {
+      scrollPos[t] = { y: 0, at: Date.now() };
       listRef.current?.scrollToOffset({ offset: 0, animated: true });
       return;
     }
@@ -458,13 +491,30 @@ export default function AIFeedScreen() {
     const unsub = parent.addListener('tabPress', () => {
       setOpenedItemState(null);
       setItemHistory([]);
+      scrollPos[topicRef.current] = { y: 0, at: Date.now() };
       listRef.current?.scrollToOffset({ offset: 0, animated: true });
     });
     return unsub;
   }, [navigation]));
 
-  // Auto-hide tab bar on scroll; restore on blur.
+  // Back on this screen: if the list lost its place, return to it; on leave,
+  // write the spot to disk.
+  useFocusEffect(useCallback(() => {
+    const t = topicRef.current;
+    const y = scrollPos[t]?.y ?? 0;
+    if (y > 0 && curY.current < 5) restoreScroll(t);
+    return () => { saveScrollPos(); };
+  }, [restoreScroll]));
+
+    // Auto-hide tab bar on scroll; restore on blur.
   const { onScroll: onScrollHide, restore: restoreTabBar } = useTabBarAutoHide();
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const onListScroll = useCallback((e: any) => {
+    const y = e?.nativeEvent?.contentOffset?.y ?? 0;
+    curY.current = y;
+    if (pendingY.current === 0) scrollPos[topicRef.current] = { y, at: Date.now() };
+    onScrollHide(e);
+  }, [onScrollHide]);
   useFocusEffect(useCallback(() => {
     restoreTabBar();
     return () => { restoreTabBar(); };
@@ -487,7 +537,7 @@ export default function AIFeedScreen() {
   useFocusEffect(useCallback(() => { checkPendingOpen(); }, [checkPendingOpen]));
   useEffect(() => {
     const sub = AppState.addEventListener('change', (s) => {
-      if (s !== 'active') return;
+      if (s !== 'active') { saveScrollPos(); return; }
       checkPendingOpen();
       const e = getAiCards(topicRef.current);
       if (e && Date.now() - e.at > 10 * 60_000) load(topicRef.current, 'silent');
@@ -549,7 +599,8 @@ export default function AIFeedScreen() {
           renderItem={renderCard}
           contentContainerStyle={{ alignItems: 'center', paddingTop: 6, paddingBottom: insets.bottom + 110, gap: 18 }}
           showsVerticalScrollIndicator={false}
-          onScroll={onScrollHide}
+          onScroll={onListScroll}
+          onContentSizeChange={onListContentSize}
           scrollEventThrottle={16}
           initialNumToRender={3}
           windowSize={7}
