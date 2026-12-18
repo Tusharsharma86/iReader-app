@@ -32,6 +32,7 @@ import { trackAiUsage, trackArticleRead } from '../utils/usageTracker';
 import { trackDeepDive } from '../utils/personalization';
 import { toggleFollow, isFollowing, loadFollowed } from '../utils/followStore';
 import { toggleFollowEntity, getFollowedEntities, clearFollowedEntities, entityBoostScore } from '../utils/entityFollowStore';
+import { importanceDecayScore, importanceDecay, storyBreadth } from '../utils/importance';
 import { FALLBACK_IMG } from '../utils/fallback';
 import { darken, lighten, getArticleColor } from '../utils/colors';
 import { isBlockedHeadline } from '../utils/contentFilters';
@@ -231,12 +232,12 @@ function splitToBullets(text: string, count = 4): string[] {
   return clean.length > 10 ? [cap(clean)] : [];
 }
 
-// Freshness-aware ranking — clusters and singletons compete on equal footing.
+// Importance x decay (utils/importance.ts, same as the server): wide,
+// well-sourced stories hold their place for days; one-outlet items fade fast.
 function rankFeedItems(items: FeedItem[]): FeedItem[] {
   if (items.length === 0) return items;
   return items
     .map(it => {
-      const sourceCount = it.sources.length || 1;
       // Age of the cluster = its newest report. primary is chosen by headline
       // match and can be days older, which sank live stories.
       const newestMs = it.allStories.reduce((m, s) => {
@@ -244,19 +245,11 @@ function rankFeedItems(items: FeedItem[]): FeedItem[] {
         return Number.isFinite(t) && t > m ? t : m;
       }, Date.parse(it.primary.publishedAt ?? '') || 0);
       const hoursOld = Math.max(0, (Date.now() - newestMs) / 3_600_000);
-      const importanceScore = sourceCount * 3;
-      const breakingBonus = (it.primary as any).isBreaking ? 10 : 0;
-      const clusterBonus = it.allStories.length >= 3 ? 4 : it.allStories.length >= 2 ? 2 : 0;
-      const velocityScore = Math.min(sourceCount / Math.max(hoursOld, 0.5), 10) * 2;
-      const freshnessMult = hoursOld <= 24
-        ? Math.exp(-hoursOld * Math.LN2 / 12)
-        : Math.exp(-24 * Math.LN2 / 12) * Math.exp(-(hoursOld - 24) * Math.LN2 / 6);
-      const freshBonus = Math.max(0, (6 - hoursOld) / 6) * 6;
-      // Entity boost decays with age — a flat boost let 9-day-old articles
-      // about followed entities outrank fresh news (zombie articles).
-      const entityBoost = entityBoostScore(it.primary.headline ?? '', it.primary.aiSummary ?? it.primary.summary ?? '') * freshnessMult;
-      const score = (importanceScore + breakingBonus + clusterBonus) * freshnessMult
-        + velocityScore + freshBonus + entityBoost;
+      const names = it.sources.map(s => s.name ?? '');
+      const breadth = storyBreadth(names.length, it.allStories.length);
+      const decay = importanceDecay(breadth, hoursOld);
+      const entityBoost = entityBoostScore(it.primary.headline ?? '', it.primary.aiSummary ?? it.primary.summary ?? '') * decay * 0.25;
+      const score = importanceDecayScore(names, it.allStories.length, hoursOld) + entityBoost;
       return { item: it, score };
     })
     .sort((a, b) => b.score - a.score)
