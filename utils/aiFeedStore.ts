@@ -11,7 +11,7 @@ import { entityBoostScore } from './entityFollowStore';
 import { rankStories } from './personalization';
 
 const FEED_API = 'https://ireader.onrender.com/api/news/feed';
-const CACHE_PREFIX = '@aifeed_v4_';
+const CACHE_PREFIX = '@aifeed_v5_'; // v5: lead-story fix
 const MAX_CARDS = 60;
 const MAX_STORIES_PER_CARD = 8;
 
