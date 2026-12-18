@@ -95,13 +95,23 @@ function newestOf(stories: Story[]): string {
   return iso;
 }
 
-// Lead story of a cluster: not a live blog, with a picture, from the best
-// covered report.
-function pickPrimary(articles: Story[]): Story {
+// Lead story of a cluster: the report that best matches the cluster's own
+// title (a cluster can carry an off-topic member), not a live blog; a
+// picture only breaks ties.
+function titleMatch(headline: string, title: string): number {
+  const words = new Set(title.toLowerCase().match(/[a-z0-9]{4,}/g) ?? []);
+  if (words.size === 0) return 0;
+  return (headline.toLowerCase().match(/[a-z0-9]{4,}/g) ?? []).filter(w => words.has(w)).length / words.size;
+}
+function pickPrimary(articles: Story[], title: string): Story {
   const pool0 = articles.filter(s => !LIVE_BLOG_RE.test(s.headline ?? ''));
   const pool = pool0.length ? pool0 : articles;
-  const withImg = pool.filter(s => !!s.imageUrl);
-  return (withImg.length ? withImg : pool)[0];
+  let best = pool[0]; let bestScore = -1;
+  for (const s of pool) {
+    const score = titleMatch(s.headline ?? '', title) * 10 + (s.imageUrl ? 1 : 0);
+    if (score > bestScore) { best = s; bestScore = score; }
+  }
+  return best;
 }
 
 function singleCard(s: ApiStory, category: string): AiCard | null {
@@ -133,7 +143,7 @@ export function parseAiFeed(raw: unknown, category: string): AiCard[] {
       }
       const articles = it.articles.filter(a => a?.headline && !isExcluded(a));
       if (articles.length === 0) continue;
-      const primary = pickPrimary(articles);
+      const primary = pickPrimary(articles, `${it.topicTitle ?? ''} ${it.topicSummary ?? ''}`);
       const stories = articles.slice(0, MAX_STORIES_PER_CARD);
       out.push({
         key: `${category}:${primary.id}`,
