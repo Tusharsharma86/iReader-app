@@ -694,7 +694,7 @@ export default function ArticleScreen({ params }: { params: ArticleParams }) {
           const cfg = BIAS_CONFIG[params.sourceBias as BiasRating];
           const label = params.sourceBias.replace('-', ' ').replace(/\b\w/g, c => c.toUpperCase());
           return (
-            <div onClick={() => setBiasModalVisible(false)} style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.7)', zIndex: 9999, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 32 }}>
+            <div onClick={() => setBiasModalVisible(false)} style={{ position: 'fixed', inset: '0 0 calc(-1 * var(--vp-gap, 0px)) 0', background: 'rgba(0,0,0,0.7)', zIndex: 9999, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 32 }}>
               <div onClick={e => e.stopPropagation()} style={{ background: '#1A1A1A', borderRadius: 16, padding: 20, maxWidth: 320, width: '100%' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10 }}>
                   <div style={{ width: 10, height: 10, borderRadius: 5, background: cfg?.color }} />
@@ -1060,7 +1060,7 @@ function DedupModal({ onClose, originalParagraphs, paragraphs, dedupedFlag, apiU
 
   return (
     <div onClick={onClose} style={{
-      position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.78)',
+      position: 'fixed', inset: '0 0 calc(-1 * var(--vp-gap, 0px)) 0', background: 'rgba(0,0,0,0.78)',
       zIndex: 9999, display: 'flex', alignItems: 'center', justifyContent: 'center',
       padding: 16,
     }}>
