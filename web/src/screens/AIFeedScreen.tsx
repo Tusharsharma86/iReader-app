@@ -648,7 +648,10 @@ const BigCard = React.memo(function BigCard({ card, accent, onOpen }: {
   card: AiCard; accent: string; onOpen: () => void;
 }) {
   const story = card.primary;
-  const [imgFailed, setImgFailed] = useState(false);
+  // Try each same-story picture in turn before the fallback.
+  const imgs = card.images?.length ? card.images : (card.imageUrl ? [card.imageUrl] : []);
+  const [imgIdx, setImgIdx] = useState(0);
+  const imgUri = imgs[imgIdx];
   const lead = story.sources?.[0]?.name ?? card.sources[0]?.name ?? '';
   const more = Math.max(0, card.sources.length - 1);
   const url = story.sources?.[0]?.url ?? '';
@@ -667,12 +670,12 @@ const BigCard = React.memo(function BigCard({ card, accent, onOpen }: {
     >
       <div style={{ position: 'relative', width: '100%', aspectRatio: '5 / 3', maxHeight: 340, background: '#0b0b12' }}>
         <img
-          src={card.imageUrl && !imgFailed ? card.imageUrl : FALLBACK_IMG}
+          src={imgUri || FALLBACK_IMG}
           alt=""
           loading="lazy"
           decoding="async"
           referrerPolicy="no-referrer"
-          onError={() => setImgFailed(true)}
+          onError={() => { if (imgUri) setImgIdx(i => i + 1); }}
           style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover' }}
         />
         <div style={{ position: 'absolute', inset: 0, background: 'linear-gradient(180deg, transparent 50%, rgba(0,0,0,0.75) 100%)' }} />
