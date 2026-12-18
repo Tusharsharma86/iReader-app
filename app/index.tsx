@@ -1728,15 +1728,15 @@ const TopicSection = React.memo(function TopicSection({
           >
             <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 6 }}>
               {count > 1 && (
-                <Ionicons name="time-outline" size={16} color="#5A5A5A" style={{ marginTop: 6 }} />
+                <Ionicons name="time-outline" size={17} color="#5A5A5A" style={{ marginTop: 7 }} />
               )}
-              {/* Same size + entity-highlight rules as the card title below —
-                  was a much smaller, plain-white 15.5px style of its own. */}
+              {/* Same entity-highlight rules as the card title below, one size
+                  up (23 vs 20) so the section title reads above its cards. */}
               <View style={{ flex: 1 }}>
-                <HeadlineWithEntities text={headline} accentColor={catColor} />
+                <HeadlineWithEntities text={headline} accentColor={catColor} large />
               </View>
               {showMetaPill && count > 1 && (
-                <View style={[styles.clusterCountPill, { marginTop: 2 }]}>
+                <View style={[styles.clusterCountPill, { marginTop: 4 }]}>
                   <Text style={styles.clusterCountPillText}>{count} stories</Text>
                 </View>
               )}
