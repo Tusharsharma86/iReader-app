@@ -16,6 +16,8 @@ env:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write   # publish the APK as a release (direct download link)
     defaults:
       run:
         working-directory: ./
@@ -55,3 +57,19 @@ jobs:
           name: iReader-Pro-APK
           path: android/app/build/outputs/apk/release/*.apk
           retention-days: 7
+
+      # Direct link that never changes:
+      # https://github.com/Tusharsharma86/iReader-app/releases/latest/download/iReader-Pro.apk
+      - name: Publish APK as latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          apk=$(ls android/app/build/outputs/apk/release/*.apk | head -1)
+          cp "$apk" iReader-Pro.apk
+          tag="build-${{ github.run_number }}"
+          gh release create "$tag" iReader-Pro.apk \
+            --repo "${{ github.repository }}" \
+            --target "${{ github.sha }}" \
+            --title "iReader Pro build ${{ github.run_number }} ($(date -u +%Y-%m-%d))" \
+            --notes "Built from ${{ github.sha }}." \
+            --latest
