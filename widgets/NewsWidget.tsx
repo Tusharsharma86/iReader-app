@@ -1,5 +1,6 @@
 import React from 'react';
-import { FlexWidget, TextWidget, ImageWidget, ListWidget, type ImageWidgetSource } from 'react-native-android-widget';
+import { FlexWidget, TextWidget, ImageWidget, type ImageWidgetSource, type ColorProp } from 'react-native-android-widget';
+import { DEFAULT_CONFIG, WIDGET_TABS, tabFor, type WidgetConfig } from './widgetConfig';
 
 export interface WidgetStory {
   id: string;
@@ -12,10 +13,27 @@ export interface WidgetStory {
   summary: string;
 }
 
+// ── Look ─────────────────────────────────────────────────────────────────────
 const BG = '#0A0B12';
-const DIVIDER = '#16182A';
-const META_COLOR = '#6B7280';
-const LOGO = require('../assets/header-logo.png');
+const DIVIDER = '#171A2B';
+const CHIP_BG = '#1C1F31';
+const META = '#7A8191';
+const HEAD = '#F0F0F5';
+const THUMB_BG = '#1A1D2E';
+
+// ── Geometry (dp). Rows have fixed heights so we can fit whole rows to the
+// widget's real size — no half-cut last row. ─────────────────────────────────
+const PAD_H = 12;
+const PAD_TOP = 10;
+const PAD_BOTTOM = 10;
+const BAR_H = 26;
+const BAR_GAP = 6;
+const SAFETY = 4;
+const ROW_COMPACT = 52;
+const ROW_HEADLINE = 38;
+const THUMB = 40;
+const REFRESH_W = 26;
+const HERO_TEXT_H = 6 + 38 + 4 + 13 + 4; // gap + 2-line headline + gap + meta + gap
 
 function deepLink(s: WidgetStory): string {
   const payload = JSON.stringify({
@@ -36,138 +54,299 @@ function timeAgo(iso: string): string {
   return `${Math.floor(h / 24)}d`;
 }
 
-function greeting(): string {
-  const h = new Date().getHours();
-  if (h < 12) return 'Good Morning';
-  if (h < 17) return 'Good Afternoon';
-  return 'Good Evening';
-}
-
 function metaLine(s: WidgetStory): string {
   const time = timeAgo(s.publishedAt);
-  if (s.sourceCount > 1) return `${s.sourceCount} articles  ·  ${time}`;
-  if (s.source) return `${s.source.toUpperCase()}  ·  ${time}`;
+  if (s.sourceCount > 1) return time ? `${s.sourceCount} articles · ${time}` : `${s.sourceCount} articles`;
+  if (s.source) return time ? `${s.source} · ${time}` : s.source;
   return time;
 }
 
-function Row({ story, showDivider }: { story: WidgetStory; showDivider: boolean }) {
-  const hasImg = story.imageUrl?.startsWith('http');
+const hasImg = (s: WidgetStory) => Boolean(s.imageUrl?.startsWith('http'));
+
+// ── Top bar: tab chips (or ‹ Tab › when too narrow) + refresh ────────────────
+type ChipMode = 'full' | 'short' | 'cycle';
+
+function chipWidth(label: string): number {
+  return Math.ceil(label.length * 6.4) + 16;
+}
+
+function pickChipMode(inner: number): ChipMode {
+  const budget = inner - REFRESH_W - 6;
+  const need = (key: 'label' | 'short') =>
+    WIDGET_TABS.reduce((sum, t) => sum + chipWidth(t[key]), 0) + 4 * (WIDGET_TABS.length - 1);
+  if (need('label') <= budget) return 'full';
+  if (need('short') <= budget) return 'short';
+  return 'cycle';
+}
+
+function Chip({ topic, label, active, color }: { topic: string; label: string; active: boolean; color: ColorProp }) {
   return (
     <FlexWidget
-      style={{ flexDirection: 'column', width: 'match_parent' }}
+      clickAction="TAB"
+      clickActionData={{ tab: topic }}
+      style={{
+        height: 24, paddingHorizontal: 8, borderRadius: 12, marginRight: 4,
+        backgroundColor: active ? CHIP_BG : BG,
+        justifyContent: 'center', alignItems: 'center',
+      }}
     >
-      {showDivider && (
-        <FlexWidget style={{ height: 1, width: 'match_parent', backgroundColor: DIVIDER, marginVertical: 1 }} />
-      )}
+      <TextWidget
+        text={label}
+        style={{ fontSize: 11, fontWeight: active ? '700' : '600', color: active ? color : META }}
+      />
+    </FlexWidget>
+  );
+}
+
+function RefreshButton() {
+  return (
+    <FlexWidget
+      clickAction="REFRESH"
+      style={{
+        width: REFRESH_W, height: REFRESH_W, borderRadius: 13, backgroundColor: CHIP_BG,
+        alignItems: 'center', justifyContent: 'center', marginLeft: 6,
+      }}
+    >
+      <TextWidget text="↻" style={{ fontSize: 14, fontWeight: '700', color: '#9AA0AE' }} />
+    </FlexWidget>
+  );
+}
+
+function TopBar({ cfg, inner }: { cfg: WidgetConfig; inner: number }) {
+  const active = tabFor(cfg.tab);
+  const idx = WIDGET_TABS.findIndex((t) => t.topic === active.topic);
+  const prev = WIDGET_TABS[(idx + WIDGET_TABS.length - 1) % WIDGET_TABS.length];
+  const next = WIDGET_TABS[(idx + 1) % WIDGET_TABS.length];
+  const mode: ChipMode = cfg.showTabs ? pickChipMode(inner) : 'cycle';
+
+  let left: React.ReactElement;
+  if (!cfg.showTabs) {
+    // Tab bar off: just the tab name. Tapping it steps to the next tab.
+    left = (
+      <FlexWidget
+        clickAction="TAB"
+        clickActionData={{ tab: next.topic }}
+        style={{ flex: 1, height: BAR_H, flexDirection: 'row', alignItems: 'center' }}
+      >
+        <FlexWidget style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: active.color, marginRight: 7 }} />
+        <TextWidget text={active.label} style={{ fontSize: 13, fontWeight: '700', color: HEAD }} />
+      </FlexWidget>
+    );
+  } else if (mode === 'cycle') {
+    left = (
+      <FlexWidget style={{ flex: 1, height: BAR_H, flexDirection: 'row', alignItems: 'center' }}>
+        <FlexWidget clickAction="TAB" clickActionData={{ tab: prev.topic }}
+          style={{ width: 26, height: 24, alignItems: 'center', justifyContent: 'center' }}>
+          <TextWidget text="‹" style={{ fontSize: 16, fontWeight: '700', color: META }} />
+        </FlexWidget>
+        <Chip topic={active.topic} label={active.label} active color={active.color} />
+        <FlexWidget clickAction="TAB" clickActionData={{ tab: next.topic }}
+          style={{ width: 26, height: 24, alignItems: 'center', justifyContent: 'center' }}>
+          <TextWidget text="›" style={{ fontSize: 16, fontWeight: '700', color: META }} />
+        </FlexWidget>
+      </FlexWidget>
+    );
+  } else {
+    left = (
+      <FlexWidget style={{ flex: 1, height: BAR_H, flexDirection: 'row', alignItems: 'center' }}>
+        {WIDGET_TABS.map((t) => (
+          <Chip key={t.topic} topic={t.topic} label={mode === 'full' ? t.label : t.short}
+            active={t.topic === active.topic} color={t.color} />
+        ))}
+      </FlexWidget>
+    );
+  }
+
+  return (
+    <FlexWidget style={{ flexDirection: 'row', width: 'match_parent', height: BAR_H, alignItems: 'center' }}>
+      {left}
+      <RefreshButton />
+    </FlexWidget>
+  );
+}
+
+// ── Rows ─────────────────────────────────────────────────────────────────────
+function Divider() {
+  return <FlexWidget style={{ height: 1, width: 'match_parent', backgroundColor: DIVIDER }} />;
+}
+
+function CompactRow({ story, first }: { story: WidgetStory; first: boolean }) {
+  const img = hasImg(story);
+  return (
+    <FlexWidget style={{ flexDirection: 'column', width: 'match_parent', height: ROW_COMPACT }}>
+      {first ? <FlexWidget style={{ height: 1, width: 'match_parent' }} /> : <Divider />}
       <FlexWidget
         clickAction="OPEN_URI"
         clickActionData={{ uri: deepLink(story) }}
-        style={{
-          flexDirection: 'row',
-          width: 'match_parent',
-          paddingVertical: 10,
-          alignItems: 'center',
-        }}
+        style={{ flex: 1, flexDirection: 'row', width: 'match_parent', alignItems: 'center' }}
       >
-        {/* Thumbnail */}
-        <FlexWidget
-          style={{
-            width: 52, height: 52, borderRadius: 8, marginRight: 12,
-            backgroundColor: '#1A1D2E', overflow: 'hidden',
-          }}
-        >
-          {hasImg ? (
-            <ImageWidget
-              image={story.imageUrl as ImageWidgetSource}
-              imageWidth={52}
-              imageHeight={52}
-              radius={8}
-              style={{ width: 52, height: 52 }}
-            />
-          ) : (
-            <TextWidget text="" style={{ width: 52, height: 52 }} />
-          )}
-        </FlexWidget>
-
-        {/* Text */}
-        <FlexWidget style={{ flex: 1, flexDirection: 'column' }}>
-          <TextWidget
-            text={metaLine(story)}
-            style={{ fontSize: 10, fontWeight: '600', color: META_COLOR, marginBottom: 4, letterSpacing: 0.3 }}
-          />
+        <FlexWidget style={{ flex: 1, flexDirection: 'column', justifyContent: 'center' }}>
           <TextWidget
             text={story.headline}
             maxLines={2}
-            style={{ fontSize: 13, fontWeight: '700', color: '#F0F0F5', lineHeight: 18 }}
+            style={{ fontSize: 13, fontWeight: '700', color: HEAD }}
           />
+          <TextWidget
+            text={metaLine(story)}
+            maxLines={1}
+            style={{ fontSize: 10, fontWeight: '600', color: META, marginTop: 3 }}
+          />
+        </FlexWidget>
+        {img && (
+          <FlexWidget style={{ width: THUMB, height: THUMB, borderRadius: 8, marginLeft: 10, backgroundColor: THUMB_BG }}>
+            <ImageWidget
+              image={story.imageUrl as ImageWidgetSource}
+              imageWidth={THUMB}
+              imageHeight={THUMB}
+              radius={8}
+              style={{ width: THUMB, height: THUMB }}
+            />
+          </FlexWidget>
+        )}
+      </FlexWidget>
+    </FlexWidget>
+  );
+}
+
+function HeadlineRow({ story, first }: { story: WidgetStory; first: boolean }) {
+  const time = timeAgo(story.publishedAt);
+  return (
+    <FlexWidget style={{ flexDirection: 'column', width: 'match_parent', height: ROW_HEADLINE }}>
+      {first ? <FlexWidget style={{ height: 1, width: 'match_parent' }} /> : <Divider />}
+      <FlexWidget
+        clickAction="OPEN_URI"
+        clickActionData={{ uri: deepLink(story) }}
+        style={{ flex: 1, flexDirection: 'row', width: 'match_parent', alignItems: 'center' }}
+      >
+        <FlexWidget style={{ flex: 1 }}>
+          <TextWidget
+            text={story.headline}
+            maxLines={2}
+            style={{ fontSize: 13, fontWeight: '600', color: HEAD }}
+          />
+        </FlexWidget>
+        <FlexWidget style={{ width: 40, flexDirection: 'column', alignItems: 'flex-end', marginLeft: 8 }}>
+          <TextWidget text={time} style={{ fontSize: 10, fontWeight: '600', color: META }} />
+          {story.sourceCount > 1 && (
+            <TextWidget text={`${story.sourceCount} art.`} style={{ fontSize: 9, color: META, marginTop: 2 }} />
+          )}
         </FlexWidget>
       </FlexWidget>
     </FlexWidget>
   );
 }
 
-export function NewsWidget({ stories }: { stories: WidgetStory[]; updatedAt?: number }) {
+const HERO_MIN_IMG = 64;
+function heroImageHeight(inner: number, space: number): number {
+  const ideal = Math.max(76, Math.min(130, Math.round(inner * 0.34)));
+  // Short widget: shrink the photo before giving up on the hero.
+  return Math.min(ideal, space - HERO_TEXT_H);
+}
+
+
+function Hero({ story, inner, imgH }: { story: WidgetStory; inner: number; imgH: number }) {
+  return (
+    <FlexWidget
+      clickAction="OPEN_URI"
+      clickActionData={{ uri: deepLink(story) }}
+      style={{ flexDirection: 'column', width: 'match_parent', height: imgH + HERO_TEXT_H }}
+    >
+      <FlexWidget style={{ width: 'match_parent', height: imgH, borderRadius: 14, backgroundColor: THUMB_BG }}>
+        {hasImg(story) && (
+          <ImageWidget
+            image={story.imageUrl as ImageWidgetSource}
+            imageWidth={Math.round(inner)}
+            imageHeight={imgH}
+            radius={14}
+            style={{ width: 'match_parent', height: imgH }}
+          />
+        )}
+      </FlexWidget>
+      <TextWidget
+        text={story.headline}
+        maxLines={2}
+        style={{ fontSize: 15, fontWeight: '800', color: HEAD, marginTop: 6 }}
+      />
+      <TextWidget text={metaLine(story)} maxLines={1}
+        style={{ fontSize: 10, fontWeight: '600', color: META, marginTop: 4 }} />
+    </FlexWidget>
+  );
+}
+
+// ── Widget ───────────────────────────────────────────────────────────────────
+export interface NewsWidgetProps {
+  stories: WidgetStory[];
+  config?: WidgetConfig;
+  width?: number;   // dp, from widgetInfo
+  height?: number;  // dp, from widgetInfo
+  loading?: boolean;
+  updatedAt?: number;
+}
+
+export function NewsWidget({ stories, config, width, height, loading }: NewsWidgetProps) {
+  const cfg = config ?? DEFAULT_CONFIG;
+  const W = width && width > 0 ? width : 320;
+  const H = height && height > 0 ? height : 300;
+  const inner = W - 2 * PAD_H;
+  const avail = H - PAD_TOP - PAD_BOTTOM - BAR_H - BAR_GAP - SAFETY;
+  const tab = tabFor(cfg.tab);
+
+  let body: React.ReactElement;
+  if (stories.length === 0) {
+    body = (
+      <FlexWidget
+        clickAction="OPEN_URI"
+        clickActionData={{ uri: 'ireaderpro://feed' }}
+        style={{ flex: 1, width: 'match_parent', justifyContent: 'center', alignItems: 'center' }}
+      >
+        <TextWidget
+          text={loading ? `Loading ${tab.label}…` : 'No stories yet · tap ↻'}
+          style={{ fontSize: 13, color: '#5A6070' }}
+        />
+      </FlexWidget>
+    );
+  } else {
+    const rows: React.ReactElement[] = [];
+    let rest = stories;
+    let space = avail;
+    let style = cfg.style;
+    const imgH = heroImageHeight(inner, space);
+    if (style === 'hero') {
+      if (imgH >= HERO_MIN_IMG) {
+        rows.push(<Hero key={`hero-${rest[0].id}`} story={rest[0]} inner={inner} imgH={imgH} />);
+        rest = rest.slice(1);
+        space -= imgH + HERO_TEXT_H;
+      } else {
+        style = 'compact'; // too short for a hero — fall back to compact rows
+      }
+    }
+    const rowH = style === 'headlines' ? ROW_HEADLINE : ROW_COMPACT;
+    const fit = Math.max(rows.length ? 0 : 1, Math.floor(space / rowH));
+    rest.slice(0, fit).forEach((s, i) => {
+      const first = i === 0 && rows.length === 0;
+      rows.push(style === 'headlines'
+        ? <HeadlineRow key={s.id} story={s} first={first} />
+        : <CompactRow key={s.id} story={s} first={first} />);
+    });
+    body = <FlexWidget style={{ flex: 1, width: 'match_parent', flexDirection: 'column' }}>{rows}</FlexWidget>;
+  }
+
   return (
     <FlexWidget
       style={{
         height: 'match_parent',
         width: 'match_parent',
         backgroundColor: BG,
-        borderRadius: 28,
-        paddingHorizontal: 16,
-        paddingTop: 14,
-        paddingBottom: 8,
+        borderRadius: 24,
+        paddingHorizontal: PAD_H,
+        paddingTop: PAD_TOP,
+        paddingBottom: PAD_BOTTOM,
         flexDirection: 'column',
       }}
     >
-      {/* Header strip */}
-      <FlexWidget style={{ flexDirection: 'row', width: 'match_parent', alignItems: 'center', marginBottom: 10 }}>
-        <FlexWidget
-          clickAction="OPEN_URI"
-          clickActionData={{ uri: 'ireaderpro://feed' }}
-          style={{ flexDirection: 'row', alignItems: 'center', flex: 1, gap: 10 }}
-        >
-          {/* Circular logo background */}
-          <FlexWidget
-            style={{
-              width: 34, height: 34, borderRadius: 17,
-              backgroundColor: '#1C1E30',
-              alignItems: 'center', justifyContent: 'center',
-            }}
-          >
-            <ImageWidget image={LOGO} imageWidth={20} imageHeight={20} style={{ width: 20, height: 20 }} />
-          </FlexWidget>
-          <TextWidget
-            text={greeting()}
-            style={{ fontSize: 16, fontWeight: '700', color: '#FFFFFF', letterSpacing: -0.2 }}
-          />
-        </FlexWidget>
-
-        {/* Refresh */}
-        <FlexWidget
-          clickAction="REFRESH"
-          style={{
-            width: 32, height: 32, borderRadius: 16,
-            backgroundColor: '#1C1E30',
-            alignItems: 'center', justifyContent: 'center',
-          }}
-        >
-          <TextWidget text="↺" style={{ fontSize: 16, fontWeight: '700', color: '#9AA0AE' }} />
-        </FlexWidget>
-      </FlexWidget>
-
-      {/* Thin separator under header */}
-      <FlexWidget style={{ height: 1, width: 'match_parent', backgroundColor: DIVIDER, marginBottom: 2 }} />
-
-      {stories.length === 0 ? (
-        <FlexWidget style={{ flex: 1, width: 'match_parent', justifyContent: 'center', alignItems: 'center' }}>
-          <TextWidget text="Tap to open iReader" style={{ fontSize: 13, color: '#4A5060' }} />
-        </FlexWidget>
-      ) : (
-        <ListWidget style={{ height: 'match_parent', width: 'match_parent' }}>
-          {stories.map((s, i) => <Row key={s.id} story={s} showDivider={i > 0} />)}
-        </ListWidget>
-      )}
+      <TopBar cfg={cfg} inner={inner} />
+      <FlexWidget style={{ height: BAR_GAP, width: 'match_parent' }} />
+      {body}
     </FlexWidget>
   );
 }
