@@ -15,6 +15,7 @@ for (const plugin of config.plugins || []) {
       if (w.name === 'News') {
         w.widgetFeatures = 'reconfigurable';
         w.description = 'Compact headlines with Breaking, Tech, India, World, Markets and Business tabs';
+        w.previewImage = './assets/widget-preview.png'; // what the widget picker shows
       }
     }
   }
