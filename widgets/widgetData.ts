@@ -2,7 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { WidgetStory } from './NewsWidget';
 
 const FEED_BASE = 'https://ireader.onrender.com/api/news/feed?topic=';
-const MAX_ITEMS = 14;
+const MAX_ITEMS = 25; // list scrolls
 
 export interface FeedCache { stories: WidgetStory[]; at: number; }
 
