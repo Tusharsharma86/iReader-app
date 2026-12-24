@@ -1,5 +1,5 @@
 import React from 'react';
-import { FlexWidget, TextWidget, ImageWidget, type ImageWidgetSource, type ColorProp } from 'react-native-android-widget';
+import { FlexWidget, TextWidget, ImageWidget, ListWidget, type ImageWidgetSource, type ColorProp } from 'react-native-android-widget';
 import { DEFAULT_CONFIG, WIDGET_TABS, tabFor, type WidgetConfig } from './widgetConfig';
 
 export interface WidgetStory {
@@ -21,19 +21,19 @@ const META = '#7A8191';
 const HEAD = '#F0F0F5';
 const THUMB_BG = '#1A1D2E';
 
-// ── Geometry (dp). Rows have fixed heights so we can fit whole rows to the
-// widget's real size — no half-cut last row. ─────────────────────────────────
+// ── Geometry (dp). The list scrolls; row height is set from the widget's size
+// so ~4 compact rows (~5 headline rows) show at once. ─────────────────────────
 const PAD_H = 12;
 const PAD_TOP = 10;
 const PAD_BOTTOM = 10;
 const BAR_H = 26;
 const BAR_GAP = 6;
-const SAFETY = 4;
-const ROW_COMPACT = 52;
-const ROW_HEADLINE = 38;
-const THUMB = 40;
+const COMPACT_VISIBLE = 4;
+const HEADLINE_VISIBLE = 5;
+const THUMB = 32;
+const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 const REFRESH_W = 26;
-const HERO_TEXT_H = 6 + 38 + 4 + 13 + 4; // gap + 2-line headline + gap + meta + gap
+const HERO_TEXT_H = 5 + 32 + 2 + 12 + 6; // gap + 2-line headline + gap + meta + gap
 
 function deepLink(s: WidgetStory): string {
   const payload = JSON.stringify({
@@ -170,10 +170,10 @@ function Divider() {
   return <FlexWidget style={{ height: 1, width: 'match_parent', backgroundColor: DIVIDER }} />;
 }
 
-function CompactRow({ story, first }: { story: WidgetStory; first: boolean }) {
+function CompactRow({ story, first, rowH }: { story: WidgetStory; first: boolean; rowH: number }) {
   const img = hasImg(story);
   return (
-    <FlexWidget style={{ flexDirection: 'column', width: 'match_parent', height: ROW_COMPACT }}>
+    <FlexWidget style={{ flexDirection: 'column', width: 'match_parent', height: rowH }}>
       {first ? <FlexWidget style={{ height: 1, width: 'match_parent' }} /> : <Divider />}
       <FlexWidget
         clickAction="OPEN_URI"
@@ -184,21 +184,21 @@ function CompactRow({ story, first }: { story: WidgetStory; first: boolean }) {
           <TextWidget
             text={story.headline}
             maxLines={2}
-            style={{ fontSize: 13, fontWeight: '700', color: HEAD }}
+            style={{ fontSize: 11.5, fontWeight: '700', color: HEAD }}
           />
           <TextWidget
             text={metaLine(story)}
             maxLines={1}
-            style={{ fontSize: 10, fontWeight: '600', color: META, marginTop: 3 }}
+            style={{ fontSize: 9, fontWeight: '600', color: META, marginTop: 1 }}
           />
         </FlexWidget>
         {img && (
-          <FlexWidget style={{ width: THUMB, height: THUMB, borderRadius: 8, marginLeft: 10, backgroundColor: THUMB_BG }}>
+          <FlexWidget style={{ width: THUMB, height: THUMB, borderRadius: 6, marginLeft: 8, backgroundColor: THUMB_BG }}>
             <ImageWidget
               image={story.imageUrl as ImageWidgetSource}
               imageWidth={THUMB}
               imageHeight={THUMB}
-              radius={8}
+              radius={6}
               style={{ width: THUMB, height: THUMB }}
             />
           </FlexWidget>
@@ -208,10 +208,10 @@ function CompactRow({ story, first }: { story: WidgetStory; first: boolean }) {
   );
 }
 
-function HeadlineRow({ story, first }: { story: WidgetStory; first: boolean }) {
+function HeadlineRow({ story, first, rowH }: { story: WidgetStory; first: boolean; rowH: number }) {
   const time = timeAgo(story.publishedAt);
   return (
-    <FlexWidget style={{ flexDirection: 'column', width: 'match_parent', height: ROW_HEADLINE }}>
+    <FlexWidget style={{ flexDirection: 'column', width: 'match_parent', height: rowH }}>
       {first ? <FlexWidget style={{ height: 1, width: 'match_parent' }} /> : <Divider />}
       <FlexWidget
         clickAction="OPEN_URI"
@@ -222,13 +222,13 @@ function HeadlineRow({ story, first }: { story: WidgetStory; first: boolean }) {
           <TextWidget
             text={story.headline}
             maxLines={2}
-            style={{ fontSize: 13, fontWeight: '600', color: HEAD }}
+            style={{ fontSize: 11.5, fontWeight: '600', color: HEAD }}
           />
         </FlexWidget>
         <FlexWidget style={{ width: 40, flexDirection: 'column', alignItems: 'flex-end', marginLeft: 8 }}>
-          <TextWidget text={time} style={{ fontSize: 10, fontWeight: '600', color: META }} />
+          <TextWidget text={time} style={{ fontSize: 9, fontWeight: '600', color: META }} />
           {story.sourceCount > 1 && (
-            <TextWidget text={`${story.sourceCount} art.`} style={{ fontSize: 9, color: META, marginTop: 2 }} />
+            <TextWidget text={`${story.sourceCount} art.`} style={{ fontSize: 8.5, color: META, marginTop: 1 }} />
           )}
         </FlexWidget>
       </FlexWidget>
@@ -236,11 +236,9 @@ function HeadlineRow({ story, first }: { story: WidgetStory; first: boolean }) {
   );
 }
 
-const HERO_MIN_IMG = 64;
-function heroImageHeight(inner: number, space: number): number {
-  const ideal = Math.max(76, Math.min(130, Math.round(inner * 0.34)));
-  // Short widget: shrink the photo before giving up on the hero.
-  return Math.min(ideal, space - HERO_TEXT_H);
+function heroImageHeight(inner: number, area: number): number {
+  // Leave room for at least one row under the hero before scrolling.
+  return clamp(Math.min(Math.round(inner * 0.3), area - HERO_TEXT_H - 36), 56, 120);
 }
 
 
@@ -265,10 +263,10 @@ function Hero({ story, inner, imgH }: { story: WidgetStory; inner: number; imgH:
       <TextWidget
         text={story.headline}
         maxLines={2}
-        style={{ fontSize: 15, fontWeight: '800', color: HEAD, marginTop: 6 }}
+        style={{ fontSize: 13, fontWeight: '800', color: HEAD, marginTop: 5 }}
       />
       <TextWidget text={metaLine(story)} maxLines={1}
-        style={{ fontSize: 10, fontWeight: '600', color: META, marginTop: 4 }} />
+        style={{ fontSize: 9, fontWeight: '600', color: META, marginTop: 2 }} />
     </FlexWidget>
   );
 }
@@ -288,7 +286,7 @@ export function NewsWidget({ stories, config, width, height, loading }: NewsWidg
   const W = width && width > 0 ? width : 320;
   const H = height && height > 0 ? height : 300;
   const inner = W - 2 * PAD_H;
-  const avail = H - PAD_TOP - PAD_BOTTOM - BAR_H - BAR_GAP - SAFETY;
+  const area = H - PAD_TOP - PAD_BOTTOM - BAR_H - BAR_GAP; // list height
   const tab = tabFor(cfg.tab);
 
   let body: React.ReactElement;
@@ -306,29 +304,29 @@ export function NewsWidget({ stories, config, width, height, loading }: NewsWidg
       </FlexWidget>
     );
   } else {
-    const rows: React.ReactElement[] = [];
+    // Everything below the tab bar is one scrolling list (hero included).
+    const items: React.ReactElement[] = [];
     let rest = stories;
-    let space = avail;
-    let style = cfg.style;
-    const imgH = heroImageHeight(inner, space);
-    if (style === 'hero') {
-      if (imgH >= HERO_MIN_IMG) {
-        rows.push(<Hero key={`hero-${rest[0].id}`} story={rest[0]} inner={inner} imgH={imgH} />);
-        rest = rest.slice(1);
-        space -= imgH + HERO_TEXT_H;
-      } else {
-        style = 'compact'; // too short for a hero — fall back to compact rows
-      }
+    if (cfg.style === 'hero') {
+      const imgH = heroImageHeight(inner, area);
+      items.push(
+        <FlexWidget key={`hero-${rest[0].id}`} style={{ width: 'match_parent', height: imgH + HERO_TEXT_H }}>
+          <Hero story={rest[0]} inner={inner} imgH={imgH} />
+        </FlexWidget>,
+      );
+      rest = rest.slice(1);
     }
-    const rowH = style === 'headlines' ? ROW_HEADLINE : ROW_COMPACT;
-    const fit = Math.max(rows.length ? 0 : 1, Math.floor(space / rowH));
-    rest.slice(0, fit).forEach((s, i) => {
-      const first = i === 0 && rows.length === 0;
-      rows.push(style === 'headlines'
-        ? <HeadlineRow key={s.id} story={s} first={first} />
-        : <CompactRow key={s.id} story={s} first={first} />);
+    const headlines = cfg.style === 'headlines';
+    const rowH = headlines
+      ? clamp(Math.floor(area / HEADLINE_VISIBLE), 32, 44)
+      : clamp(Math.floor(area / COMPACT_VISIBLE), 38, 52);
+    rest.forEach((s, i) => {
+      const first = i === 0 && items.length === 0;
+      items.push(headlines
+        ? <HeadlineRow key={s.id} story={s} first={first} rowH={rowH} />
+        : <CompactRow key={s.id} story={s} first={first} rowH={rowH} />);
     });
-    body = <FlexWidget style={{ flex: 1, width: 'match_parent', flexDirection: 'column' }}>{rows}</FlexWidget>;
+    body = <ListWidget style={{ height: area, width: 'match_parent' }}>{items}</ListWidget>;
   }
 
   return (
