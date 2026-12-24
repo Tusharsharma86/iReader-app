@@ -1,8 +1,9 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import type { WidgetStory } from './NewsWidget';
+import { THUMB, widgetGeometry, type WidgetStory } from './NewsWidget';
+import type { WidgetConfig } from './widgetConfig';
 
 const FEED_BASE = 'https://ireader.onrender.com/api/news/feed?topic=';
-const MAX_ITEMS = 25; // list scrolls
+const MAX_ITEMS = 20; // list scrolls; every row is drawn up front, so keep it bounded
 
 export interface FeedCache { stories: WidgetStory[]; at: number; }
 
@@ -97,10 +98,14 @@ export async function readFeedCache(topic: string): Promise<FeedCache | null> {
   } catch { return null; }
 }
 
-export async function fetchFeed(topic: string): Promise<FeedCache | null> {
+export function fetchFeed(topic: string): Promise<FeedCache | null> {
+  return withDeadline(fetchFeedInner(topic), 13000, null);
+}
+
+async function fetchFeedInner(topic: string): Promise<FeedCache | null> {
   try {
     const ctrl = new AbortController();
-    const t = setTimeout(() => ctrl.abort(), 15000);
+    const t = setTimeout(() => ctrl.abort(), 12000);
     const r = await fetch(FEED_BASE + encodeURIComponent(topic), { signal: ctrl.signal });
     clearTimeout(t);
     if (!r.ok) return null;
@@ -110,4 +115,98 @@ export async function fetchFeed(topic: string): Promise<FeedCache | null> {
     AsyncStorage.setItem(cacheKey(topic), JSON.stringify(payload)).catch(() => {});
     return payload;
   } catch { return null; }
+}
+
+// ── Photos ───────────────────────────────────────────────────────────────────
+// Why photos are fetched here and not by URL in <ImageWidget>:
+// react-native-android-widget downloads every image URL itself while it draws,
+// one after another, with no timeout, and decodes each at full size. The list
+// draws all rows up front, so one slow or huge photo (Verge/Wired originals are
+// several MB) holds the whole draw — the widget stays on "Loading…" — or runs it
+// out of memory. Here we fetch small, cropped JPEGs in parallel with a hard
+// time limit and hand the widget ready data: URIs; anything late is left blank.
+
+const IMG_TIMEOUT_MS = 6000;
+const IMG_MEM_MAX = 120;
+const imgMem = new Map<string, string>(); // proxy URL -> data: URI
+
+function proxyUrl(url: string, wDp: number, hDp: number): string {
+  const clean = url.replace(/&#0?38;|&amp;/g, '&');
+  const w = Math.min(900, Math.round(wDp * 3));
+  const h = Math.min(900, Math.round(hDp * 3));
+  return `https://wsrv.nl/?url=${encodeURIComponent(clean)}&w=${w}&h=${h}&fit=cover&output=jpg&q=70`;
+}
+
+function blobToDataUri(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result ?? ''));
+    r.onerror = () => reject(new Error('read failed'));
+    r.readAsDataURL(blob);
+  });
+}
+
+// Hard deadline that doesn't rely on fetch honouring abort.
+function withDeadline<T>(p: Promise<T>, ms: number, fallback: T): Promise<T> {
+  return new Promise((resolve) => {
+    const t = setTimeout(() => resolve(fallback), ms);
+    p.then((v) => { clearTimeout(t); resolve(v); }, () => { clearTimeout(t); resolve(fallback); });
+  });
+}
+
+function fetchDataUri(url: string): Promise<string | null> {
+  const hit = imgMem.get(url);
+  if (hit) return Promise.resolve(hit);
+  return withDeadline(fetchDataUriInner(url), IMG_TIMEOUT_MS + 500, null);
+}
+
+async function fetchDataUriInner(url: string): Promise<string | null> {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), IMG_TIMEOUT_MS);
+  try {
+    const r = await fetch(url, { signal: ctrl.signal });
+    if (!r.ok) return null;
+    let uri = await blobToDataUri(await r.blob());
+    // Some Android blobs carry no type; the proxy always returns JPEG.
+    if (uri.startsWith('data:') && !uri.startsWith('data:image')) uri = uri.replace(/^data:[^;,]*/, 'data:image/jpeg');
+    if (!uri.startsWith('data:image')) return null;
+    if (imgMem.size >= IMG_MEM_MAX) imgMem.delete(imgMem.keys().next().value as string);
+    imgMem.set(url, uri);
+    return uri;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(t);
+  }
+}
+
+function imageJobs(stories: WidgetStory[], cfg: WidgetConfig, width?: number, height?: number) {
+  const jobs: Array<{ key: string; url: string }> = [];
+  if (cfg.style === 'headlines') return jobs;
+  const { inner, heroImgH } = widgetGeometry(width, height);
+  stories.forEach((s, i) => {
+    if (!s.imageUrl?.startsWith('http')) return;
+    if (cfg.style === 'hero' && i === 0) jobs.push({ key: `h:${s.id}`, url: proxyUrl(s.imageUrl, inner, heroImgH) });
+    else jobs.push({ key: `t:${s.id}`, url: proxyUrl(s.imageUrl, THUMB, THUMB) });
+  });
+  return jobs;
+}
+
+/** Photos already in memory — instant, for the first paint. */
+export function cachedImages(stories: WidgetStory[], cfg: WidgetConfig, width?: number, height?: number): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const j of imageJobs(stories, cfg, width, height)) {
+    const hit = imgMem.get(j.url);
+    if (hit) out[j.key] = hit;
+  }
+  return out;
+}
+
+/** Fetch all photos in parallel; resolves within about IMG_TIMEOUT_MS. */
+export async function loadImages(stories: WidgetStory[], cfg: WidgetConfig, width?: number, height?: number): Promise<Record<string, string>> {
+  const jobs = imageJobs(stories, cfg, width, height);
+  const got = await Promise.all(jobs.map((j) => fetchDataUri(j.url)));
+  const out: Record<string, string> = {};
+  jobs.forEach((j, i) => { if (got[i]) out[j.key] = got[i] as string; });
+  return out;
 }

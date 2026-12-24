@@ -20,9 +20,9 @@ export const WIDGET_TABS: WidgetTab[] = [
 ];
 
 export const WIDGET_STYLES: Array<{ key: WidgetStyle; label: string; blurb: string }> = [
-  { key: 'compact',   label: 'Compact list',   blurb: 'Small photo left, ~4 at once, scrolls' },
+  { key: 'compact',   label: 'Compact list',   blurb: 'Photo left, ~4 at once, scrolls' },
   { key: 'hero',      label: 'Hero + list',    blurb: 'Top story with big photo, rest scrolls below' },
-  { key: 'headlines', label: 'Headlines only', blurb: 'Text only, ~6 at once, scrolls' },
+  { key: 'headlines', label: 'Headlines only', blurb: 'Text only, ~5 at once, scrolls' },
 ];
 
 export interface WidgetConfig {
