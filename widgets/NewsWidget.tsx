@@ -28,9 +28,9 @@ const PAD_TOP = 10;
 const PAD_BOTTOM = 10;
 const BAR_H = 26;
 const BAR_GAP = 6;
-const COMPACT_VISIBLE = 4.5; // half row peeks out = scroll hint
+const COMPACT_VISIBLE = 4.1; // part of next row peeks out = scroll hint
 const HEADLINE_VISIBLE = 5.5;
-const THUMB = 28;
+const THUMB = 30;
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 const REFRESH_W = 26;
 const HERO_TEXT_H = 5 + 30 + 2 + 11 + 6; // gap + 2-line headline + gap + meta + gap
@@ -180,20 +180,9 @@ function CompactRow({ story, first, rowH }: { story: WidgetStory; first: boolean
         clickActionData={{ uri: deepLink(story) }}
         style={{ flex: 1, flexDirection: 'row', width: 'match_parent', alignItems: 'center' }}
       >
-        <FlexWidget style={{ flex: 1, flexDirection: 'column', justifyContent: 'center' }}>
-          <TextWidget
-            text={story.headline}
-            maxLines={2}
-            style={{ fontSize: 10.5, fontWeight: '700', color: HEAD }}
-          />
-          <TextWidget
-            text={metaLine(story)}
-            maxLines={1}
-            style={{ fontSize: 8.5, fontWeight: '600', color: META, marginTop: 1 }}
-          />
-        </FlexWidget>
-        {img && (
-          <FlexWidget style={{ width: THUMB, height: THUMB, borderRadius: 6, marginLeft: 8, backgroundColor: THUMB_BG }}>
+        {/* Photo on the left; empty tile keeps headlines aligned when a story has none. */}
+        <FlexWidget style={{ width: THUMB, height: THUMB, borderRadius: 6, marginRight: 9, backgroundColor: THUMB_BG }}>
+          {img && (
             <ImageWidget
               image={story.imageUrl as ImageWidgetSource}
               imageWidth={THUMB}
@@ -201,8 +190,20 @@ function CompactRow({ story, first, rowH }: { story: WidgetStory; first: boolean
               radius={6}
               style={{ width: THUMB, height: THUMB }}
             />
-          </FlexWidget>
-        )}
+          )}
+        </FlexWidget>
+        <FlexWidget style={{ flex: 1, flexDirection: 'column', justifyContent: 'center' }}>
+          <TextWidget
+            text={story.headline}
+            maxLines={2}
+            style={{ fontSize: 11, fontWeight: '700', color: HEAD }}
+          />
+          <TextWidget
+            text={metaLine(story)}
+            maxLines={1}
+            style={{ fontSize: 9, fontWeight: '600', color: META, marginTop: 1 }}
+          />
+        </FlexWidget>
       </FlexWidget>
     </FlexWidget>
   );
@@ -222,7 +223,7 @@ function HeadlineRow({ story, first, rowH }: { story: WidgetStory; first: boolea
           <TextWidget
             text={story.headline}
             maxLines={2}
-            style={{ fontSize: 10.5, fontWeight: '600', color: HEAD }}
+            style={{ fontSize: 11, fontWeight: '600', color: HEAD }}
           />
         </FlexWidget>
         <FlexWidget style={{ width: 40, flexDirection: 'column', alignItems: 'flex-end', marginLeft: 8 }}>
@@ -319,7 +320,7 @@ export function NewsWidget({ stories, config, width, height, loading }: NewsWidg
     const headlines = cfg.style === 'headlines';
     const rowH = headlines
       ? clamp(Math.floor(area / HEADLINE_VISIBLE), 30, 44)
-      : clamp(Math.floor(area / COMPACT_VISIBLE), 34, 50);
+      : clamp(Math.floor(area / COMPACT_VISIBLE), 38, 50);
     rest.forEach((s, i) => {
       const first = i === 0 && items.length === 0;
       items.push(headlines
