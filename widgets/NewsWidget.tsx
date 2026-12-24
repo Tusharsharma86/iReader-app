@@ -28,12 +28,12 @@ const PAD_TOP = 10;
 const PAD_BOTTOM = 10;
 const BAR_H = 26;
 const BAR_GAP = 6;
-const COMPACT_VISIBLE = 4;
-const HEADLINE_VISIBLE = 5;
-const THUMB = 32;
+const COMPACT_VISIBLE = 4.5; // half row peeks out = scroll hint
+const HEADLINE_VISIBLE = 5.5;
+const THUMB = 28;
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 const REFRESH_W = 26;
-const HERO_TEXT_H = 5 + 32 + 2 + 12 + 6; // gap + 2-line headline + gap + meta + gap
+const HERO_TEXT_H = 5 + 30 + 2 + 11 + 6; // gap + 2-line headline + gap + meta + gap
 
 function deepLink(s: WidgetStory): string {
   const payload = JSON.stringify({
@@ -184,12 +184,12 @@ function CompactRow({ story, first, rowH }: { story: WidgetStory; first: boolean
           <TextWidget
             text={story.headline}
             maxLines={2}
-            style={{ fontSize: 11.5, fontWeight: '700', color: HEAD }}
+            style={{ fontSize: 10.5, fontWeight: '700', color: HEAD }}
           />
           <TextWidget
             text={metaLine(story)}
             maxLines={1}
-            style={{ fontSize: 9, fontWeight: '600', color: META, marginTop: 1 }}
+            style={{ fontSize: 8.5, fontWeight: '600', color: META, marginTop: 1 }}
           />
         </FlexWidget>
         {img && (
@@ -222,13 +222,13 @@ function HeadlineRow({ story, first, rowH }: { story: WidgetStory; first: boolea
           <TextWidget
             text={story.headline}
             maxLines={2}
-            style={{ fontSize: 11.5, fontWeight: '600', color: HEAD }}
+            style={{ fontSize: 10.5, fontWeight: '600', color: HEAD }}
           />
         </FlexWidget>
         <FlexWidget style={{ width: 40, flexDirection: 'column', alignItems: 'flex-end', marginLeft: 8 }}>
-          <TextWidget text={time} style={{ fontSize: 9, fontWeight: '600', color: META }} />
+          <TextWidget text={time} style={{ fontSize: 8.5, fontWeight: '600', color: META }} />
           {story.sourceCount > 1 && (
-            <TextWidget text={`${story.sourceCount} art.`} style={{ fontSize: 8.5, color: META, marginTop: 1 }} />
+            <TextWidget text={`${story.sourceCount} art.`} style={{ fontSize: 8, color: META, marginTop: 1 }} />
           )}
         </FlexWidget>
       </FlexWidget>
@@ -263,10 +263,10 @@ function Hero({ story, inner, imgH }: { story: WidgetStory; inner: number; imgH:
       <TextWidget
         text={story.headline}
         maxLines={2}
-        style={{ fontSize: 13, fontWeight: '800', color: HEAD, marginTop: 5 }}
+        style={{ fontSize: 12, fontWeight: '800', color: HEAD, marginTop: 5 }}
       />
       <TextWidget text={metaLine(story)} maxLines={1}
-        style={{ fontSize: 9, fontWeight: '600', color: META, marginTop: 2 }} />
+        style={{ fontSize: 8.5, fontWeight: '600', color: META, marginTop: 2 }} />
     </FlexWidget>
   );
 }
@@ -318,8 +318,8 @@ export function NewsWidget({ stories, config, width, height, loading }: NewsWidg
     }
     const headlines = cfg.style === 'headlines';
     const rowH = headlines
-      ? clamp(Math.floor(area / HEADLINE_VISIBLE), 32, 44)
-      : clamp(Math.floor(area / COMPACT_VISIBLE), 38, 52);
+      ? clamp(Math.floor(area / HEADLINE_VISIBLE), 30, 44)
+      : clamp(Math.floor(area / COMPACT_VISIBLE), 34, 50);
     rest.forEach((s, i) => {
       const first = i === 0 && items.length === 0;
       items.push(headlines
