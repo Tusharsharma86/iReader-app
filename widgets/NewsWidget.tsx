@@ -63,6 +63,17 @@ function metaLine(s: WidgetStory): string {
 
 const hasImg = (s: WidgetStory) => Boolean(s.imageUrl?.startsWith('http'));
 
+// The widget library downloads each photo at full size and decodes it whole,
+// with no timeout. Tech outlets (The Verge, Wired) send multi-megapixel
+// originals, which can run the widget out of memory so the tab never loads.
+// Fetch a small, already-cropped JPEG from a resizing proxy instead.
+function smallImage(url: string, wDp: number, hDp: number): string {
+  const clean = url.replace(/&#0?38;|&amp;/g, '&');
+  const w = Math.min(900, Math.round(wDp * 3));
+  const h = Math.min(900, Math.round(hDp * 3));
+  return `https://wsrv.nl/?url=${encodeURIComponent(clean)}&w=${w}&h=${h}&fit=cover&output=jpg&q=72`;
+}
+
 // ── Top bar: tab chips (or ‹ Tab › when too narrow) + refresh ────────────────
 type ChipMode = 'full' | 'short' | 'cycle';
 
@@ -184,7 +195,7 @@ function CompactRow({ story, first, rowH }: { story: WidgetStory; first: boolean
         <FlexWidget style={{ width: THUMB, height: THUMB, borderRadius: 6, marginRight: 9, backgroundColor: THUMB_BG }}>
           {img && (
             <ImageWidget
-              image={story.imageUrl as ImageWidgetSource}
+              image={smallImage(story.imageUrl, THUMB, THUMB) as ImageWidgetSource}
               imageWidth={THUMB}
               imageHeight={THUMB}
               radius={6}
@@ -253,7 +264,7 @@ function Hero({ story, inner, imgH }: { story: WidgetStory; inner: number; imgH:
       <FlexWidget style={{ width: 'match_parent', height: imgH, borderRadius: 14, backgroundColor: THUMB_BG }}>
         {hasImg(story) && (
           <ImageWidget
-            image={story.imageUrl as ImageWidgetSource}
+            image={smallImage(story.imageUrl, inner, imgH) as ImageWidgetSource}
             imageWidth={Math.round(inner)}
             imageHeight={imgH}
             radius={14}
