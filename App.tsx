@@ -40,6 +40,7 @@ import { trackNotifOpened, trackNotifReceived } from './utils/usageTracker';
 import { pushNotifHistory, type NotifKind } from './utils/notifHistory';
 import { getArticleColor } from './utils/colors';
 import { loadBreakingThemeMutes, matchesMutedBreakingTheme, syncMutedThemesToBackend } from './utils/breakingThemes';
+import { refreshWidgets } from './widgets/refreshWidgets';
 
 SplashScreen.preventAutoHideAsync();
 setTimeout(() => SplashScreen.hideAsync(), 3000);
@@ -523,6 +524,9 @@ export default function App() {
       const d = r?.notification?.request?.content?.data;
       if (d) setTimeout(() => handleNotificationTap(d), 400);
     });
+
+    // Redraw placed Home Screen widgets (new layout after an app update).
+    setTimeout(() => refreshWidgets(), 3000);
 
     // Widget tap deep links (ireaderpro://…) — warm + cold start.
     const linkSub = Linking.addEventListener('url', ({ url }) => handleWidgetUrl(url));

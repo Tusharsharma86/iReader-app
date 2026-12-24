@@ -5,7 +5,7 @@ import { NewsWidget } from './NewsWidget';
 import {
   DEFAULT_CONFIG, WIDGET_STYLES, WIDGET_TABS, loadConfig, saveConfig, type WidgetConfig,
 } from './widgetConfig';
-import { fetchFeed, readFeedCache } from './widgetData';
+import { cachedImages, fetchFeed, loadImages, readFeedCache } from './widgetData';
 
 // Opens when the widget is added, and from long-press → Settings (Android 12+).
 export function WidgetConfigScreen({ widgetInfo, renderWidget, setResult }: WidgetConfigurationScreenProps) {
@@ -21,19 +21,20 @@ export function WidgetConfigScreen({ widgetInfo, renderWidget, setResult }: Widg
     await saveConfig(widgetId, cfg);
     const cached = await readFeedCache(cfg.tab);
     renderWidget(
-      <NewsWidget stories={cached?.stories ?? []} config={cfg} width={width} height={height} loading={!cached} />,
+      <NewsWidget stories={cached?.stories ?? []} config={cfg} width={width} height={height} loading={!cached}
+        images={cached ? cachedImages(cached.stories, cfg, width, height) : undefined} />,
     );
     setResult('ok');
-    // Fresh stories for the chosen tab, after the screen closes.
-    const fresh = await fetchFeed(cfg.tab);
-    if (fresh) {
-      requestWidgetUpdateById({
-        widgetName, widgetId,
-        renderWidget: (info) => (
-          <NewsWidget stories={fresh.stories} config={cfg} width={info.width} height={info.height} />
-        ),
-      }).catch(() => {});
-    }
+    // Fresh stories + photos for the chosen tab, after the screen closes.
+    const data = (await fetchFeed(cfg.tab)) ?? cached;
+    const images = data ? await loadImages(data.stories, cfg, width, height) : {};
+    requestWidgetUpdateById({
+      widgetName, widgetId,
+      renderWidget: (info) => (
+        <NewsWidget stories={data?.stories ?? []} config={cfg} width={info.width} height={info.height}
+          error={!data} images={images} />
+      ),
+    }).catch(() => {});
   }
 
   return (

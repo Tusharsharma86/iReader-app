@@ -2,24 +2,27 @@ import React from 'react';
 import type { WidgetTaskHandlerProps } from 'react-native-android-widget';
 import { NewsWidget } from './NewsWidget';
 import { WIDGET_TABS, deleteConfig, loadConfig, saveConfig, type WidgetConfig } from './widgetConfig';
-import { fetchFeed, readFeedCache } from './widgetData';
+import { cachedImages, fetchFeed, loadImages, readFeedCache } from './widgetData';
 
 type Render = WidgetTaskHandlerProps['renderWidget'];
 
-// Paint cached stories at once (widget never blank), then fetch and repaint.
+// Every path ends in a final draw: stories, or a visible "Couldn't load" — never
+// an endless "Loading…". Budget: feed 12 s + photos 6 s, inside the 30 s task.
 async function paint(render: Render, cfg: WidgetConfig, width: number, height: number, forceFetch = true) {
   const cached = await readFeedCache(cfg.tab);
   render(
     <NewsWidget stories={cached?.stories ?? []} config={cfg} width={width} height={height}
-      loading={!cached} updatedAt={cached?.at} />,
+      loading={!cached} images={cached ? cachedImages(cached.stories, cfg, width, height) : undefined} />,
   );
-  if (!forceFetch && cached && Date.now() - cached.at < 10 * 60 * 1000) return;
-  const fresh = await fetchFeed(cfg.tab);
-  if (fresh) {
-    render(<NewsWidget stories={fresh.stories} config={cfg} width={width} height={height} updatedAt={fresh.at} />);
-  } else if (!cached) {
-    render(<NewsWidget stories={[]} config={cfg} width={width} height={height} />);
+  const recent = cached && Date.now() - cached.at < 10 * 60 * 1000;
+  const fresh = !forceFetch && recent ? null : await fetchFeed(cfg.tab);
+  const data = fresh ?? cached;
+  if (!data) {
+    render(<NewsWidget stories={[]} config={cfg} width={width} height={height} error />);
+    return;
   }
+  const images = await loadImages(data.stories, cfg, width, height);
+  render(<NewsWidget stories={data.stories} config={cfg} width={width} height={height} images={images} updatedAt={data.at} />);
 }
 
 export async function widgetTaskHandler(props: WidgetTaskHandlerProps): Promise<void> {
