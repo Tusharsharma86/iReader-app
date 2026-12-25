@@ -6,15 +6,13 @@ if (process.env.APP_VARIANT === 'development') {
   config.android.package = 'com.tushar.ireaderpro2.dev';
 }
 
-// Home Screen widget: make it configurable (style / tab / tab bar). Done here,
-// not in app.json, which stays untouched. 'reconfigurable' opens the settings
-// screen when the widget is added and from long-press → Settings later.
+// Home Screen widget picker text and preview. Done here, not in app.json,
+// which stays untouched.
 for (const plugin of config.plugins || []) {
   if (Array.isArray(plugin) && plugin[0] === 'react-native-android-widget' && plugin[1]) {
     for (const w of plugin[1].widgets || []) {
       if (w.name === 'News') {
-        w.widgetFeatures = 'reconfigurable';
-        w.description = 'Compact headlines with Breaking, Tech, India, World, Markets and Business tabs';
+        w.description = 'Top breaking headlines, photo on the left';
         w.previewImage = './assets/widget-preview.png'; // what the widget picker shows
       }
     }

@@ -1,9 +1,8 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { THUMB, widgetGeometry, type WidgetStory } from './NewsWidget';
-import type { WidgetConfig } from './widgetConfig';
+import { THUMB, type WidgetStory } from './NewsWidget';
 
 const FEED_BASE = 'https://ireader.onrender.com/api/news/feed?topic=';
-const MAX_ITEMS = 20; // list scrolls; every row is drawn up front, so keep it bounded
+const MAX_ITEMS = 12; // every row is drawn up front, so keep it bounded
 
 export interface FeedCache { stories: WidgetStory[]; at: number; }
 
@@ -180,22 +179,16 @@ async function fetchDataUriInner(url: string): Promise<string | null> {
   }
 }
 
-function imageJobs(stories: WidgetStory[], cfg: WidgetConfig, width?: number, height?: number) {
-  const jobs: Array<{ key: string; url: string }> = [];
-  if (cfg.style === 'headlines') return jobs;
-  const { inner, heroImgH } = widgetGeometry(width, height);
-  stories.forEach((s, i) => {
-    if (!s.imageUrl?.startsWith('http')) return;
-    if (cfg.style === 'hero' && i === 0) jobs.push({ key: `h:${s.id}`, url: proxyUrl(s.imageUrl, inner, heroImgH) });
-    else jobs.push({ key: `t:${s.id}`, url: proxyUrl(s.imageUrl, THUMB, THUMB) });
-  });
-  return jobs;
+function imageJobs(stories: WidgetStory[]) {
+  return stories
+    .filter((s) => s.imageUrl?.startsWith('http'))
+    .map((s) => ({ key: s.id, url: proxyUrl(s.imageUrl, THUMB, THUMB) }));
 }
 
 /** Photos already in memory — instant, for the first paint. */
-export function cachedImages(stories: WidgetStory[], cfg: WidgetConfig, width?: number, height?: number): Record<string, string> {
+export function cachedImages(stories: WidgetStory[]): Record<string, string> {
   const out: Record<string, string> = {};
-  for (const j of imageJobs(stories, cfg, width, height)) {
+  for (const j of imageJobs(stories)) {
     const hit = imgMem.get(j.url);
     if (hit) out[j.key] = hit;
   }
@@ -203,8 +196,8 @@ export function cachedImages(stories: WidgetStory[], cfg: WidgetConfig, width?: 
 }
 
 /** Fetch all photos in parallel; resolves within about IMG_TIMEOUT_MS. */
-export async function loadImages(stories: WidgetStory[], cfg: WidgetConfig, width?: number, height?: number): Promise<Record<string, string>> {
-  const jobs = imageJobs(stories, cfg, width, height);
+export async function loadImages(stories: WidgetStory[]): Promise<Record<string, string>> {
+  const jobs = imageJobs(stories);
   const got = await Promise.all(jobs.map((j) => fetchDataUri(j.url)));
   const out: Record<string, string> = {};
   jobs.forEach((j, i) => { if (got[i]) out[j.key] = got[i] as string; });
