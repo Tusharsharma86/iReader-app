@@ -12,7 +12,7 @@ for (const plugin of config.plugins || []) {
   if (Array.isArray(plugin) && plugin[0] === 'react-native-android-widget' && plugin[1]) {
     for (const w of plugin[1].widgets || []) {
       if (w.name === 'News') {
-        w.description = 'Top breaking headlines, photo on the left';
+        w.description = 'Top 5 from Breaking, Tech, India, World, Markets and Business';
         w.previewImage = './assets/widget-preview.png'; // what the widget picker shows
       }
     }
