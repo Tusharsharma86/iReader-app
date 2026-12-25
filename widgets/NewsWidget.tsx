@@ -17,10 +17,9 @@ export interface WidgetStory {
 }
 
 // Shown faintly in the header so we can tell which build drew the widget.
-export const WIDGET_BUILD = 'v359';
+export const WIDGET_BUILD = 'v360';
 
 const BG = '#0A0B12';
-const DIVIDER = '#16182A';
 const META_COLOR = '#8A90A0';
 const THUMB_BG = '#1A1D2E';
 export const THUMB = 54;
@@ -59,12 +58,9 @@ function metaLine(s: WidgetStory): string {
   return time;
 }
 
-function Row({ story, showDivider, img }: { story: WidgetStory; showDivider: boolean; img?: string }) {
+function Row({ story, img }: { story: WidgetStory; img?: string }) {
   return (
     <FlexWidget style={{ flexDirection: 'column', width: 'match_parent' }}>
-      {showDivider && (
-        <FlexWidget style={{ height: 1, width: 'match_parent', backgroundColor: DIVIDER, marginVertical: 1 }} />
-      )}
       <FlexWidget
         clickAction="OPEN_URI"
         clickActionData={{ uri: deepLink(story) }}
@@ -133,8 +129,29 @@ export function NewsWidget({ sections, images, loading, error }: NewsWidgetProps
   const rows: React.ReactElement[] = [];
   sections.forEach((sec, si) => {
     rows.push(<SectionHeader key={`h-${sec.topic}`} label={sec.label} color={sec.color} first={si === 0} />);
-    sec.stories.forEach((s, i) => rows.push(<Row key={`${sec.topic}-${s.id}`} story={s} showDivider={i > 0} img={img[s.id]} />));
+    sec.stories.forEach((s) => rows.push(<Row key={`${sec.topic}-${s.id}`} story={s} img={img[s.id]} />));
   });
+  // Everything visible lives inside the list. Some launchers fade the
+  // widget's background picture to 0 when it is made transparent, and the
+  // header used to be part of that picture, so it vanished. List rows stay.
+  const items: React.ReactElement[] = [<Header key="header" />];
+  if (rows.length === 0) {
+    items.push(
+      <FlexWidget
+        key="empty"
+        clickAction="OPEN_URI"
+        clickActionData={{ uri: 'ireaderpro://feed' }}
+        style={{ width: 'match_parent', paddingVertical: 24, alignItems: 'center' }}
+      >
+        <TextWidget
+          text={loading ? 'Loading…' : error ? "Couldn't load news · tap ↺ to retry" : 'Tap to open iReader'}
+          style={{ fontSize: 14, color: '#C8CCD6' }}
+        />
+      </FlexWidget>,
+    );
+  } else {
+    items.push(...rows);
+  }
   return (
     <FlexWidget
       style={{
@@ -143,58 +160,47 @@ export function NewsWidget({ sections, images, loading, error }: NewsWidgetProps
         backgroundColor: BG,
         borderRadius: 28,
         paddingHorizontal: 16,
-        paddingTop: 14,
-        paddingBottom: 8,
+        paddingTop: 8,
+        paddingBottom: 6,
         flexDirection: 'column',
       }}
     >
-      {/* Header */}
-      <FlexWidget style={{ flexDirection: 'row', width: 'match_parent', alignItems: 'center', marginBottom: 10 }}>
+      <ListWidget style={{ height: 'match_parent', width: 'match_parent' }}>
+        {items}
+      </ListWidget>
+    </FlexWidget>
+  );
+}
+
+// Short header row: logo, greeting, build tag, refresh. First item of the list.
+function Header() {
+  return (
+    <FlexWidget style={{ flexDirection: 'row', width: 'match_parent', alignItems: 'center', paddingTop: 2, paddingBottom: 2 }}>
+      <FlexWidget
+        clickAction="OPEN_URI"
+        clickActionData={{ uri: 'ireaderpro://feed' }}
+        style={{ flexDirection: 'row', alignItems: 'center', flex: 1 }}
+      >
         <FlexWidget
-          clickAction="OPEN_URI"
-          clickActionData={{ uri: 'ireaderpro://feed' }}
-          style={{ flexDirection: 'row', alignItems: 'center', flex: 1 }}
-        >
-          <FlexWidget
-            style={{
-              width: 34, height: 34, borderRadius: 17, backgroundColor: '#1C1E30',
-              alignItems: 'center', justifyContent: 'center', marginRight: 10,
-            }}
-          >
-            <ImageWidget image={LOGO} imageWidth={20} imageHeight={20} style={{ width: 20, height: 20 }} />
-          </FlexWidget>
-          <TextWidget text={greeting()} style={{ fontSize: 17, fontWeight: '700', color: '#FFFFFF' }} />
-          <TextWidget text={`  ${WIDGET_BUILD}`} style={{ fontSize: 9, color: '#3A3F50' }} />
-        </FlexWidget>
-        <FlexWidget
-          clickAction="REFRESH"
           style={{
-            width: 32, height: 32, borderRadius: 16, backgroundColor: '#1C1E30',
-            alignItems: 'center', justifyContent: 'center',
+            width: 24, height: 24, borderRadius: 12, backgroundColor: '#1C1E30',
+            alignItems: 'center', justifyContent: 'center', marginRight: 8,
           }}
         >
-          <TextWidget text="↺" style={{ fontSize: 16, fontWeight: '700', color: '#9AA0AE' }} />
+          <ImageWidget image={LOGO} imageWidth={14} imageHeight={14} style={{ width: 14, height: 14 }} />
         </FlexWidget>
+        <TextWidget text={greeting()} style={{ fontSize: 14, fontWeight: '700', color: '#FFFFFF' }} />
+        <TextWidget text={`  ${WIDGET_BUILD}`} style={{ fontSize: 9, color: '#8A90A0' }} />
       </FlexWidget>
-
-      <FlexWidget style={{ height: 1, width: 'match_parent', backgroundColor: DIVIDER, marginBottom: 2 }} />
-
-      {rows.length === 0 ? (
-        <FlexWidget
-          clickAction="OPEN_URI"
-          clickActionData={{ uri: 'ireaderpro://feed' }}
-          style={{ flex: 1, width: 'match_parent', justifyContent: 'center', alignItems: 'center' }}
-        >
-          <TextWidget
-            text={loading ? 'Loading…' : error ? "Couldn't load news · tap ↺ to retry" : 'Tap to open iReader'}
-            style={{ fontSize: 14, color: '#5A6070' }}
-          />
-        </FlexWidget>
-      ) : (
-        <ListWidget style={{ height: 'match_parent', width: 'match_parent' }}>
-          {rows}
-        </ListWidget>
-      )}
+      <FlexWidget
+        clickAction="REFRESH"
+        style={{
+          width: 26, height: 26, borderRadius: 13, backgroundColor: '#1C1E30',
+          alignItems: 'center', justifyContent: 'center',
+        }}
+      >
+        <TextWidget text="↺" style={{ fontSize: 14, fontWeight: '700', color: '#C8CCD6' }} />
+      </FlexWidget>
     </FlexWidget>
   );
 }
