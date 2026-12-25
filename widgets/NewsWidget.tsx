@@ -1,7 +1,7 @@
 import React from 'react';
 import { FlexWidget, TextWidget, ImageWidget, ListWidget, type ImageWidgetSource } from 'react-native-android-widget';
 
-// One ranked feed (Breaking), photo on the left, no tabs. Layout follows the
+// Top 5 of each topic in one scrolling list, photo on the left, no tabs. Layout follows the
 // original widget (PR 72), which drew fine on the phone; the Dec 24 versions
 // with fixed-height list rows never finished drawing there.
 
@@ -17,7 +17,7 @@ export interface WidgetStory {
 }
 
 // Shown faintly in the header so we can tell which build drew the widget.
-export const WIDGET_BUILD = 'v358';
+export const WIDGET_BUILD = 'v359';
 
 const BG = '#0A0B12';
 const DIVIDER = '#16182A';
@@ -105,16 +105,36 @@ function Row({ story, showDivider, img }: { story: WidgetStory; showDivider: boo
   );
 }
 
+function SectionHeader({ label, color, first }: { label: string; color: string; first: boolean }) {
+  return (
+    <FlexWidget
+      clickAction="OPEN_URI"
+      clickActionData={{ uri: 'ireaderpro://feed' }}
+      style={{ flexDirection: 'row', width: 'match_parent', alignItems: 'center', paddingTop: first ? 6 : 14, paddingBottom: 2 }}
+    >
+      <FlexWidget style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: color as `#${string}`, marginRight: 8 }} />
+      <TextWidget text={label.toUpperCase()} style={{ fontSize: 12, fontWeight: '800', color: color as `#${string}`, letterSpacing: 0.8 }} />
+    </FlexWidget>
+  );
+}
+
+export interface NewsSection { topic: string; label: string; color: string; stories: WidgetStory[]; }
+
 export interface NewsWidgetProps {
-  stories: WidgetStory[];
+  sections: NewsSection[];
   images?: Record<string, string>; // story id -> data: URI (see widgetData.loadImages)
   loading?: boolean;
   error?: boolean;
   updatedAt?: number;
 }
 
-export function NewsWidget({ stories, images, loading, error }: NewsWidgetProps) {
+export function NewsWidget({ sections, images, loading, error }: NewsWidgetProps) {
   const img = images ?? {};
+  const rows: React.ReactElement[] = [];
+  sections.forEach((sec, si) => {
+    rows.push(<SectionHeader key={`h-${sec.topic}`} label={sec.label} color={sec.color} first={si === 0} />);
+    sec.stories.forEach((s, i) => rows.push(<Row key={`${sec.topic}-${s.id}`} story={s} showDivider={i > 0} img={img[s.id]} />));
+  });
   return (
     <FlexWidget
       style={{
@@ -159,7 +179,7 @@ export function NewsWidget({ stories, images, loading, error }: NewsWidgetProps)
 
       <FlexWidget style={{ height: 1, width: 'match_parent', backgroundColor: DIVIDER, marginBottom: 2 }} />
 
-      {stories.length === 0 ? (
+      {rows.length === 0 ? (
         <FlexWidget
           clickAction="OPEN_URI"
           clickActionData={{ uri: 'ireaderpro://feed' }}
@@ -172,7 +192,7 @@ export function NewsWidget({ stories, images, loading, error }: NewsWidgetProps)
         </FlexWidget>
       ) : (
         <ListWidget style={{ height: 'match_parent', width: 'match_parent' }}>
-          {stories.slice(0, 12).map((s, i) => <Row key={s.id} story={s} showDivider={i > 0} img={img[s.id]} />)}
+          {rows}
         </ListWidget>
       )}
     </FlexWidget>

@@ -1,25 +1,23 @@
 import React from 'react';
 import type { WidgetTaskHandlerProps } from 'react-native-android-widget';
 import { NewsWidget } from './NewsWidget';
-import { cachedImages, fetchFeed, loadImages, readFeedCache } from './widgetData';
+import { allStories, cachedImages, fetchAllSections, loadImages, readAllCached } from './widgetData';
 
 type Render = WidgetTaskHandlerProps['renderWidget'];
-const TOPIC = 'breaking';
 
 // Every path ends in a final draw: stories, or a visible "Couldn't load" — never
-// an endless "Loading…". Budget: feed 13 s + photos 6.5 s, inside the 30 s task.
-export async function paintNews(render: Render, forceFetch = true): Promise<void> {
-  const cached = await readFeedCache(TOPIC);
-  render(<NewsWidget stories={cached?.stories ?? []} images={cached ? cachedImages(cached.stories) : undefined} loading={!cached} />);
-  const recent = cached && Date.now() - cached.at < 10 * 60 * 1000;
-  const fresh = !forceFetch && recent ? null : await fetchFeed(TOPIC);
-  const data = fresh ?? cached;
-  if (!data) {
-    render(<NewsWidget stories={[]} error />);
+// an endless "Loading…". Budget: feeds 13 s (in parallel) + photos 6.5 s, inside
+// the 30 s task.
+export async function paintNews(render: Render, fetchFresh = true): Promise<void> {
+  const cached = await readAllCached();
+  render(<NewsWidget sections={cached} images={cachedImages(allStories(cached))} loading={cached.length === 0} />);
+  const sections = fetchFresh ? await fetchAllSections() : cached;
+  if (sections.length === 0) {
+    render(<NewsWidget sections={[]} error />);
     return;
   }
-  const images = await loadImages(data.stories);
-  render(<NewsWidget stories={data.stories} images={images} updatedAt={data.at} />);
+  const images = await loadImages(allStories(sections));
+  render(<NewsWidget sections={sections} images={images} />);
 }
 
 export async function widgetTaskHandler(props: WidgetTaskHandlerProps): Promise<void> {

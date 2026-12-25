@@ -2,11 +2,11 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { THUMB, type WidgetStory } from './NewsWidget';
 
 const FEED_BASE = 'https://ireader.onrender.com/api/news/feed?topic=';
-const MAX_ITEMS = 12; // every row is drawn up front, so keep it bounded
+const MAX_ITEMS = 8; // per topic; widget shows top 5 of each
 
 export interface FeedCache { stories: WidgetStory[]; at: number; }
 
-const cacheKey = (topic: string) => `@widget_feed_v2_${topic}`;
+const cacheKey = (topic: string) => `@widget_feed_v3_${topic}`;
 // Pre-redesign cache (Breaking only) — used once so upgraded widgets aren't blank.
 const LEGACY_BREAKING_KEY = '@widget_breaking_v1';
 
@@ -203,3 +203,50 @@ export async function loadImages(stories: WidgetStory[]): Promise<Record<string,
   jobs.forEach((j, i) => { if (got[i]) out[j.key] = got[i] as string; });
   return out;
 }
+
+// ── Sections: top 5 of each topic ────────────────────────────────────────────
+export const PER_TOPIC = 5;
+
+export const WIDGET_TOPICS = [
+  { topic: 'breaking',       label: 'Breaking', color: '#FF5555' },
+  { topic: 'technology',     label: 'Tech',     color: '#4A90D9' },
+  { topic: 'india-politics', label: 'India',    color: '#FF9500' },
+  { topic: 'geopolitics',    label: 'World',    color: '#4ECDC4' },
+  { topic: 'markets',        label: 'Markets',  color: '#22C55E' },
+  { topic: 'business',       label: 'Business', color: '#A29BFE' },
+] as const;
+
+export interface WidgetSection { topic: string; label: string; color: string; stories: WidgetStory[]; }
+
+// Same story can rank in two topics; show it once, in the first.
+function toSections(byTopic: Array<FeedCache | null>): WidgetSection[] {
+  const seen = new Set<string>();
+  const out: WidgetSection[] = [];
+  WIDGET_TOPICS.forEach((t, i) => {
+    const picked: WidgetStory[] = [];
+    for (const s of byTopic[i]?.stories ?? []) {
+      const k = s.headline.toLowerCase();
+      if (seen.has(s.id) || seen.has(k)) continue;
+      seen.add(s.id); seen.add(k);
+      picked.push(s);
+      if (picked.length >= PER_TOPIC) break;
+    }
+    if (picked.length) out.push({ topic: t.topic, label: t.label, color: t.color, stories: picked });
+  });
+  return out;
+}
+
+/** Saved copies only — instant. */
+export async function readAllCached(): Promise<WidgetSection[]> {
+  return toSections(await Promise.all(WIDGET_TOPICS.map((t) => readFeedCache(t.topic))));
+}
+
+/** All topics in parallel; a topic that fails falls back to its saved copy. */
+export async function fetchAllSections(): Promise<WidgetSection[]> {
+  const got = await Promise.all(
+    WIDGET_TOPICS.map(async (t) => (await fetchFeed(t.topic)) ?? (await readFeedCache(t.topic))),
+  );
+  return toSections(got);
+}
+
+export const allStories = (sections: WidgetSection[]) => sections.flatMap((s) => s.stories);
