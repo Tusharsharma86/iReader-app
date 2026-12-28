@@ -17,7 +17,7 @@ export interface WidgetStory {
 }
 
 // Shown faintly in the header so we can tell which build drew the widget.
-export const WIDGET_BUILD = 'v360';
+export const WIDGET_BUILD = 'v361';
 
 const BG = '#0A0B12';
 const META_COLOR = '#8A90A0';
@@ -64,7 +64,7 @@ function Row({ story, img }: { story: WidgetStory; img?: string }) {
       <FlexWidget
         clickAction="OPEN_URI"
         clickActionData={{ uri: deepLink(story) }}
-        style={{ flexDirection: 'row', width: 'match_parent', paddingVertical: 9, alignItems: 'center' }}
+        style={{ flexDirection: 'row', width: 'match_parent', paddingVertical: 4, alignItems: 'center' }}
       >
         {/* Photo on the left; an empty tile keeps headlines lined up. */}
         <FlexWidget
