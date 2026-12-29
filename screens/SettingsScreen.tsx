@@ -180,7 +180,7 @@ function InlineFollowedEntities() {
   const [entities, setEntities] = React.useState<string[]>([]);
   useFocusEffect(useCallback(() => { setEntities(getFollowedEntities()); }, []));
   if (!entities.length) {
-    return <Text style={[styles.miniHint, { paddingVertical: 8 }]}>No followed people, companies, or topics yet. Tap pills in Deep Dive to follow.</Text>;
+    return <Text style={[styles.miniHint, { paddingVertical: 8 }]}>No followed people, companies, or topics yet.</Text>;
   }
   return (
     <View>
@@ -491,7 +491,7 @@ export default function SettingsScreen() {
         <Collapsible icon="newspaper" title="Sources" subtitle="Enable / disable individual publications">
           <InlineSources />
         </Collapsible>
-        <Collapsible icon="star" title="Followed in Deep Dive" subtitle={followedEntityCount > 0 ? `${followedEntityCount} people, companies & topics` : 'None yet'}>
+        <Collapsible icon="star" title="Followed people & topics" subtitle={followedEntityCount > 0 ? `${followedEntityCount} people, companies & topics` : 'None yet'}>
           <InlineFollowedEntities />
         </Collapsible>
 

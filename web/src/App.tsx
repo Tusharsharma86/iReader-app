@@ -8,7 +8,6 @@ import { TabBar } from './components/TabBar';
 // AI Feed prewarm DISABLED — free-tier AI quotas (Gemini 1500/day, 10/min)
 // can't fund speculative deep dives; on-demand generation + 7-day server
 // cache keeps opens fast enough.
-// import('./screens/AIFeedScreen').then(m => m.startAIFeedPreWarm());
 
 const BriefingScreen   = lazy(() => import('./screens/BriefingScreen'));
 const FeedScreen       = lazy(() => import('./screens/FeedScreen'));

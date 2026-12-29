@@ -9,7 +9,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import {
   useSettings,
   type CardDensity, type ArticleTab, type SummaryLength, type SummaryFormat,
-  type KeyPointsCount, type Eli5Tone, type DeepDiveDepth, type TimeFormat,
+  type KeyPointsCount, type Eli5Tone, type TimeFormat,
   type FontFamily, type LineHeightMode, type ColumnWidth,
   type TopicKey, type LinkOpen,
 } from '../contexts/SettingsContext';
@@ -127,9 +127,6 @@ const KP_COUNT: SegmentedOption<KeyPointsCount>[] = [
 ];
 const ELI5: SegmentedOption<Eli5Tone>[] = [
   { label: 'Kid', value: 'kid' }, { label: 'Casual', value: 'casual' }, { label: 'Plain', value: 'plain' },
-];
-const DEPTH: SegmentedOption<DeepDiveDepth>[] = [
-  { label: 'Quick', value: 'quick' }, { label: 'Standard', value: 'standard' }, { label: 'Deep', value: 'deep' },
 ];
 const TIME_FMT: SegmentedOption<TimeFormat>[] = [
   { label: 'Relative', value: 'relative' }, { label: 'Absolute', value: 'absolute' },
@@ -295,10 +292,6 @@ export default function CustomizeScreen() {
             value={s.showKeyPoints} onChange={s.setShowKeyPoints} />
           <RowSegmented border label="ELI5 tone"
             options={ELI5} value={s.eli5Tone} onChange={s.setEli5Tone} />
-          <RowSegmented border label="Deep Dive depth"
-            options={DEPTH} value={s.deepDiveDepth} onChange={s.setDeepDiveDepth} />
-          <RowToggle border label="Deep Dive: Entities" value={s.showDeepDiveEntities} onChange={s.setShowDeepDiveEntities} />
-          <RowToggle border label="Deep Dive: Curious Cats" value={s.showDeepDiveCurious} onChange={s.setShowDeepDiveCurious} />
         </View>
 
         {/* DATA */}

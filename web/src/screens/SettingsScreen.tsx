@@ -132,7 +132,7 @@ function InlineFavorites() {
 function InlineFollowedEntities() {
   const [entities, setEntities] = React.useState<string[]>(() => getFollowedEntities());
   if (!entities.length) {
-    return <div style={{ color: '#555', fontSize: 12, padding: '8px 0' }}>No followed people, companies, or topics yet. Tap pills in Deep Dive to follow.</div>;
+    return <div style={{ color: '#555', fontSize: 12, padding: '8px 0' }}>No followed people, companies, or topics yet.</div>;
   }
   return (
     <div>
@@ -306,7 +306,7 @@ export default function SettingsScreen() {
       <Collapsible icon="📰" title="Sources" subtitle="Enable / disable individual publications">
         <InlineSources />
       </Collapsible>
-      <Collapsible icon="⭐" title="Followed in Deep Dive" subtitle={followedEntityCount > 0 ? `${followedEntityCount} people, companies & topics` : 'None yet'}>
+      <Collapsible icon="⭐" title="Followed people & topics" subtitle={followedEntityCount > 0 ? `${followedEntityCount} people, companies & topics` : 'None yet'}>
         <InlineFollowedEntities />
       </Collapsible>
 

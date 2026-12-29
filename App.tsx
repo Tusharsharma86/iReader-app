@@ -47,7 +47,7 @@ setTimeout(() => SplashScreen.hideAsync(), 3000);
 
 const navigationRef = createNavigationContainerRef<RootTabParamList>();
 
-// Open Article (or AI Feed Deep Dive) from a tapped push payload.
+// Open Article (in the main feed or the AI Feed) from a tapped push payload.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function handleNotificationTap(data: any, attempt = 0) {
   // Cold start: the tap can arrive before the NavigationContainer is ready.

@@ -15,7 +15,7 @@ import {
   type CardDensity, type ArticleTab, type SummaryLength, type SummaryFormat,
   type KeyPointsCount, type LinkOpen,
   type ThemeMode, type FontFamily, type LineHeightMode, type ColumnWidth,
-  type Eli5Tone, type DeepDiveDepth, type TimeFormat,
+  type Eli5Tone, type TimeFormat,
 } from '../contexts/SettingsContext';
 import type { CategoryTopic } from '../types';
 
@@ -67,11 +67,6 @@ const ELI5_TONE_OPTIONS: { label: string; value: Eli5Tone }[] = [
   { label: 'Plain',  value: 'plain' },
 ];
 
-const DEEPDIVE_DEPTH_OPTIONS: { label: string; value: DeepDiveDepth }[] = [
-  { label: 'Quick',    value: 'quick' },
-  { label: 'Standard', value: 'standard' },
-  { label: 'Deep',     value: 'deep' },
-];
 
 const TIME_FORMAT_OPTIONS: { label: string; value: TimeFormat }[] = [
   { label: 'Relative', value: 'relative' },
@@ -403,16 +398,6 @@ export default function CustomizeScreen() {
           sub="Kid (very simple), Casual (friendly), Plain (just clear)."
           options={ELI5_TONE_OPTIONS}
           value={s.eli5Tone} onChange={s.setEli5Tone} />
-        <RowSegmented border label="Deep Dive depth"
-          sub="Quick (short), Standard, or Deep (longest)."
-          options={DEEPDIVE_DEPTH_OPTIONS}
-          value={s.deepDiveDepth} onChange={s.setDeepDiveDepth} />
-        <RowToggle border label="Deep Dive: Q&A section"
-          value={s.showDeepDiveQA} onChange={s.setShowDeepDiveQA} />
-        <RowToggle border label="Deep Dive: Entities section"
-          value={s.showDeepDiveEntities} onChange={s.setShowDeepDiveEntities} />
-        <RowToggle border label="Deep Dive: Curious Cats"
-          value={s.showDeepDiveCurious} onChange={s.setShowDeepDiveCurious} />
       </div>
 
       {/* NAVIGATION — hide/show tabs and topic pills */}
