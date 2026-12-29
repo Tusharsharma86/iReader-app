@@ -11,7 +11,7 @@ import { entityBoostScore } from './entityFollowStore';
 import { rankStories } from './personalization';
 
 const FEED_API = 'https://ireader.onrender.com/api/news/feed';
-const CACHE_PREFIX = '@aifeed_v8_'; // v8: summary picked on every card
+const CACHE_PREFIX = '@aifeed_v9_'; // v9: server cardSummary
 const MAX_CARDS = 60;
 const MAX_STORIES_PER_CARD = 8;
 
@@ -42,11 +42,12 @@ export interface AiCard {
   category: string;
 }
 
-type ApiStory = Story & { type?: string; aiPoints?: string[] };
+type ApiStory = Story & { type?: string; aiPoints?: string[]; cardSummary?: string };
 interface ApiItem {
   type?: string;
   topicTitle?: string;
   topicSummary?: string;
+  cardSummary?: string;
   collection?: boolean;
   articles?: ApiStory[];
   aiPoints?: string[];
@@ -120,13 +121,16 @@ function pickPrimary(articles: Story[], title: string): Story {
 // newsletter/promo blurbs and ones that only repeat the headline.
 const PROMO_RE = /\b(become a .{0,20}member|subscribe|sign up|newsletter|click here|download the app|read more at)\b/i;
 function pickSummary(headline: string, cands: (string | undefined)[]): string {
+  let fallback = '';
   for (const c of cands) {
     const t = decode(c ?? '').trim();
-    if (t.length < 40 || PROMO_RE.test(t)) continue;
-    if (titleMatch(t, headline) >= 0.7 && t.length < headline.length * 1.6) continue;
-    return t;
+    if (!t || PROMO_RE.test(t)) continue;
+    const repeat = titleMatch(t, headline) >= 0.7 && t.length < headline.length * 1.6;
+    if (t.length >= 40 && !repeat) return t;
+    // Never a blank card: a short line beats nothing, if it adds to the headline.
+    if (!repeat && t.length >= 15 && t.length > fallback.length) fallback = t;
   }
-  return '';
+  return fallback;
 }
 
 function singleCard(s: ApiStory, category: string): AiCard | null {
@@ -141,7 +145,7 @@ function singleCard(s: ApiStory, category: string): AiCard | null {
     points: cleanPoints(s.aiPoints),
     imageUrl: s.imageUrl || '',
     images: s.imageUrl ? [s.imageUrl] : [],
-    summary: pickSummary(s.headline ?? '', [s.aiSummary, s.summary]),
+    summary: pickSummary(s.headline ?? '', [s.cardSummary, s.aiSummary, s.summary]),
     newestAt: s.publishedAt,
     category,
   };
@@ -192,7 +196,7 @@ export function parseAiFeed(raw: unknown, category: string): AiCard[] {
         points: cleanPoints(it.aiPoints),
         imageUrl,
         images,
-        summary: pickSummary(lead, [it.topicSummary, primary.aiSummary, primary.summary,
+        summary: pickSummary(lead, [it.cardSummary, it.topicSummary, primary.aiSummary, primary.summary,
           ...onStory.filter(a => a !== primary).flatMap(a => [a.aiSummary, a.summary])]),
         newestAt: newestOf(onStory),   // same-story reports only
         category,
