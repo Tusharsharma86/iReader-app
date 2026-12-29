@@ -105,7 +105,6 @@ export default function UsageScreen() {
           <Section title="AI USAGE BREAKDOWN">
             <SplitBar
               items={[
-                { label: 'Deep Dive', value: bucket.ai.deepDive, color: VIOLET },
                 { label: 'Summary', value: bucket.ai.summary, color: BLUE },
                 { label: 'Five Ws', value: bucket.ai.fiveWs, color: GREEN },
                 { label: 'ELI5', value: bucket.ai.eli5, color: PINK },
@@ -168,7 +167,7 @@ export default function UsageScreen() {
           <View style={styles.emptyState}>
             <Ionicons name="bar-chart-outline" size={36} color="#333" />
             <Text style={styles.emptyText}>No usage yet</Text>
-            <Text style={styles.emptySub}>Read an article or open a Deep Dive to start tracking.</Text>
+            <Text style={styles.emptySub}>Read an article to start tracking.</Text>
           </View>
         )}
       </ScrollView>

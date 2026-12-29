@@ -152,7 +152,7 @@ export default function NotificationSettingsScreen() {
           <View style={[styles.row, styles.rowBorder]}>
             <View style={styles.rowTextCol}>
               <Text style={styles.rowLabel}>AI Feed Breaking</Text>
-              <Text style={styles.rowSub}>Tap opens Deep Dive</Text>
+              <Text style={styles.rowSub}>Tap opens article</Text>
             </View>
             <Switch
               value={notifAiFeed}

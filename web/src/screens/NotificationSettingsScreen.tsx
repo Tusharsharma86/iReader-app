@@ -70,7 +70,7 @@ export default function NotificationSettingsScreen() {
         <div style={rowBorder}>
           <div style={{ flex: 1 }}>
             <div style={rowLabel}>AI Feed Breaking</div>
-            <div style={rowSub}>Tap opens Deep Dive</div>
+            <div style={rowSub}>Tap opens article</div>
           </div>
           <Toggle value={notifAiFeed} onChange={setNotifAiFeed} accent={VIOLET} />
         </div>

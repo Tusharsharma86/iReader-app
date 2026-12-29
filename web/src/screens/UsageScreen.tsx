@@ -124,7 +124,7 @@ export default function UsageScreen() {
           <div style={{ textAlign: 'center', padding: 40, color: MUTED }}>
             <div style={{ fontSize: 32, marginBottom: 8 }}>📊</div>
             <div style={{ color: '#888', fontSize: 14, fontWeight: 600 }}>No usage yet</div>
-            <div style={{ fontSize: 12, marginTop: 4 }}>Read an article or open a Deep Dive to start tracking.</div>
+            <div style={{ fontSize: 12, marginTop: 4 }}>Read an article to start tracking.</div>
           </div>
         )}
       </div>
