@@ -19,4 +19,7 @@ for (const plugin of config.plugins || []) {
   }
 }
 
+// Lets AptLauncher read settings, history and follows.
+config.plugins.push('./plugins/withLauncherShare.js');
+
 module.exports = { expo: config };
